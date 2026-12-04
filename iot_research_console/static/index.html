@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>IoT Traffic Research Console · Baseline ML Audit &amp; Presentation</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#center-pane">Skip to main workspace</a>
+
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar" id="topbar">
+      <div class="topbar-left">
+        <button
+          type="button"
+          class="mobile-nav-btn"
+          id="mobile-nav-btn"
+          aria-expanded="false"
+          aria-controls="left-sidebar"
+        >
+          ☰
+        </button>
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">▣</span>
+          <span class="brand-name">IOT·AUDIT</span>
+        </div>
+        <span class="env-pill" id="env-status-pill" title="Ongoing research: labels & provenance unverified">
+          <span class="status-dot dot-warn" aria-hidden="true"></span>
+          <span id="dataset-badge-text">WIP · Labels Unverified</span>
+        </span>
+      </div>
+
+      <div class="topbar-center">
+        <label class="search-shell" for="global-search">
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input
+            id="global-search"
+            type="search"
+            placeholder="Search sections, features, models, checks..."
+            autocomplete="off"
+          >
+          <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+        </label>
+      </div>
+
+      <div class="topbar-right">
+        <input type="file" id="csv-file-input" accept=".csv,.gz" hidden>
+        <button type="button" class="top-btn" id="upload-csv-btn" title="Upload a new .csv or .csv.gz dataset">
+          Upload CSV
+        </button>
+        <button type="button" class="top-btn" id="reset-csv-btn" hidden title="Restore default iot_traffic_data.csv">
+          Reset Default
+        </button>
+        <button type="button" class="top-btn" id="theme-toggle-btn" aria-pressed="false" title="Toggle Dark / Light presentation mode">
+          ☀ Light
+        </button>
+      </div>
+    </header>
+
+    <!-- 3-Pane Workspace Body -->
+    <div class="workspace-grid">
+      <!-- Left Sidebar -->
+      <aside class="left-sidebar scroller" id="left-sidebar" aria-label="Primary sections">
+        <nav class="nav-groups">
+          <div class="nav-group">
+            <div class="nav-group-label">RESEARCH</div>
+            <button type="button" class="nav-item" data-view="overview" aria-current="page">
+              <span class="nav-dot"></span>
+              <span class="nav-label">Overview</span>
+            </button>
+            <button type="button" class="nav-item" data-view="problem">
+              <span class="nav-dot"></span>
+              <span class="nav-label">Problem &amp; Gap</span>
+            </button>
+            <button type="button" class="nav-item" data-view="methodology">
+              <span class="nav-dot"></span>
+              <span class="nav-label">Dataset &amp; Method</span>
+            </button>
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-label">EVALUATION</div>
+            <button type="button" class="nav-item" data-view="eda">
+              <span class="nav-dot"></span>
+              <span class="nav-label">Exploratory EDA</span>
+            </button>
+            <button type="button" class="nav-item" data-view="results">
+              <span class="nav-dot"></span>
+              <span class="nav-label">Results &amp; Splits</span>
+              <span class="nav-badge">3</span>
+            </button>
+            <button type="button" class="nav-item" data-view="audit">
+              <span class="nav-dot"></span>
+              <span class="nav-label">Audit Checks</span>
+              <span class="nav-badge" id="audit-count-badge">15</span>
+            </button>
+            <button type="button" class="nav-item" data-view="ablation">
+              <span class="nav-dot"></span>
+              <span class="nav-label">Ablation Lab</span>
+            </button>
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-label">MANUSCRIPT</div>
+            <button type="button" class="nav-item" data-view="findings">
+              <span class="nav-dot"></span>
+              <span class="nav-label">Findings &amp; Limits</span>
+              <span class="nav-badge nav-badge-warn">7</span>
+            </button>
+            <button type="button" class="nav-item" data-view="references">
+              <span class="nav-dot"></span>
+              <span class="nav-label">References</span>
+            </button>
+          </div>
+        </nav>
+
+        <div class="sidebar-health" aria-label="Dataset audit health">
+          <div class="nav-group-label">AUDIT HEALTH</div>
+          <div id="sidebar-health-bars" class="health-bars"></div>
+        </div>
+      </aside>
+
+      <!-- Center Main Content Pane -->
+      <main class="center-pane scroller" id="center-pane" tabindex="-1">
+        <div id="view-host"></div>
+      </main>
+
+      <!-- Right Contextual Inspector Pane -->
+      <aside class="right-inspector scroller" id="right-inspector" aria-label="Contextual detail inspector">
+        <div class="inspector-header">
+          <span class="inspector-kicker" id="inspector-kicker">PROVENANCE GATE</span>
+          <button type="button" class="inspector-reset-btn" id="inspector-reset-btn" title="Return to Provenance Gate">
+            Default
+          </button>
+        </div>
+        <div id="inspector-host"></div>
+      </aside>
+    </div>
+  </div>
+
+  <div id="chart-tooltip" class="chart-tooltip" role="status" aria-live="polite" hidden></div>
+
+  <script defer src="/static/app.js"></script>
+</body>
+</html>

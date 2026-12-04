@@ -1,0 +1,1300 @@
+(() => {
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  const state = {
+    boot: null,
+    view: "overview",
+    overviewSplit: "stratified",
+    resultsSplit: "stratified",
+    resultsMetric: "ROC_AUC",
+    overviewFilter: "",
+    auditStatusFilter: "ALL",
+    policyRoleFilter: "ALL",
+    edaFilters: { device: "All", protocol: "All", activity: "All", flags: "All" },
+    edaData: null,
+    ablationHistory: [],
+    lastAblation: null,
+    inspector: { mode: "provenance", payload: null },
+  };
+
+  function esc(val) {
+    return String(val ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+  }
+
+  function svgEl(tag, attrs = {}, text = "") {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      node.setAttribute(k, String(v));
+    }
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  const tooltip = document.getElementById("chart-tooltip");
+  function attachTooltip(target, text) {
+    target.style.cursor = "pointer";
+    target.addEventListener("pointerenter", (e) => {
+      tooltip.textContent = text;
+      tooltip.hidden = false;
+      moveTooltip(e);
+    });
+    target.addEventListener("pointermove", moveTooltip);
+    target.addEventListener("pointerleave", () => {
+      tooltip.hidden = true;
+    });
+  }
+
+  function moveTooltip(e) {
+    const x = Math.min(window.innerWidth - 260, e.clientX + 12);
+    const y = Math.min(window.innerHeight - 50, e.clientY + 12);
+    tooltip.style.left = `${Math.max(8, x)}px`;
+    tooltip.style.top = `${Math.max(8, y)}px`;
+  }
+
+  function buildSparkline(values, strokeColor) {
+    const w = 160;
+    const h = 28;
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const span = max - min || 1;
+    const pts = values
+      .map((v, i) => {
+        const x = values.length === 1 ? w / 2 : (i / (values.length - 1)) * (w - 6) + 3;
+        const y = h - 4 - ((v - min) / span) * (h - 8);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+    return `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline fill="none" stroke="${strokeColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${pts}"/></svg>`;
+  }
+
+  function statusPill(status) {
+    const s = String(status).toUpperCase();
+    const cls = s === "PASS" || s === "VERIFIED" ? "pill-pass" : s === "FAIL" || s === "CRITICAL" ? "pill-fail" : "pill-warn";
+    return `<span class="pill ${cls}">${esc(status)}</span>`;
+  }
+
+  function renderSidebarHealth() {
+    const { verification, eda } = state.boot;
+    const total = Math.max(1, eda.total_rows);
+    const flagsOkPct = ((total - eda.anomalies.flags_missing) / total) * 100;
+    const lbl0Pct = (eda.label_balance.label0 / total) * 100;
+    const passPct = (verification.summary.pass / Math.max(1, verification.summary.total)) * 100;
+    const dupCleanPct = eda.anomalies.duplicates === 0 ? 100 : Math.max(0, 100 - eda.anomalies.duplicates);
+
+    const bars = [
+      { label: "Audit Pass", val: `${verification.summary.pass}/${verification.summary.total}`, pct: passPct, color: "var(--green)" },
+      { label: "Flags Complete", val: `${flagsOkPct.toFixed(1)}%`, pct: flagsOkPct, color: "var(--amber)" },
+      { label: "Label 0 Share", val: `${lbl0Pct.toFixed(1)}%`, pct: lbl0Pct, color: "var(--blue)" },
+      { label: "Zero Duplicates", val: `${eda.anomalies.duplicates}`, pct: dupCleanPct, color: "var(--green)" },
+    ];
+
+    document.getElementById("sidebar-health-bars").innerHTML = bars
+      .map(
+        (b) => `
+        <div class="health-row">
+          <div class="health-meta"><span>${esc(b.label)}</span><span class="mono">${esc(b.val)}</span></div>
+          <div class="health-track"><div class="health-fill" style="inline-size:${b.pct.toFixed(1)}%;background:${b.color};"></div></div>
+        </div>`
+      )
+      .join("");
+
+    document.getElementById("audit-count-badge").textContent = String(verification.summary.total);
+    document.getElementById("dataset-badge-text").textContent = state.boot.dataset_meta.is_custom
+      ? `Custom: ${state.boot.dataset_meta.name}`
+      : "WIP · Labels Unverified";
+    document.getElementById("reset-csv-btn").hidden = !state.boot.dataset_meta.is_custom;
+  }
+
+  function setView(viewName) {
+    state.view = viewName;
+    document.querySelectorAll(".nav-item").forEach((btn) => {
+      if (btn.dataset.view === viewName) {
+        btn.setAttribute("aria-current", "page");
+      } else {
+        btn.removeAttribute("aria-current");
+      }
+    });
+    document.getElementById("left-sidebar").classList.remove("is-open");
+    renderCurrentView();
+  }
+
+  function openInspector(mode, kicker, payload) {
+    state.inspector = { mode, payload };
+    document.getElementById("inspector-kicker").textContent = kicker;
+    renderInspector();
+  }
+
+  function renderInspector() {
+    const host = document.getElementById("inspector-host");
+    const { mode, payload } = state.inspector;
+
+    if (mode === "provenance") {
+      const diffHtml = state.boot.provenance_diff
+        .map((d) => `<div class="diff-${esc(d.kind)}">${esc(d.text)}</div>`)
+        .join("");
+      host.innerHTML = `
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">Provenance &amp; Scope Gate</h3>
+            ${statusPill("WARN")}
+          </div>
+          <p class="view-sub">
+            Binary <code>Label</code> (0 / 1) definitions and capture provenance are not documented in
+            <code>${esc(state.boot.dataset_meta.name)}</code>. Do not frame baseline scores as intrusion detection.
+          </p>
+          <div class="diff-box">${diffHtml}</div>
+          <div class="btn-row">
+            <button type="button" class="btn-primary" id="insp-go-audit">Review Audit Checks</button>
+            <button type="button" class="btn-secondary" id="insp-go-limits">Limitations</button>
+          </div>
+          <div class="kv-list">
+            <div class="kv-row"><span class="kv-key">Stratified 80/20</span><span class="kv-val">8,000 / 2,000</span></div>
+            <div class="kv-row"><span class="kv-key">5-Fold CV</span><span class="kv-val">5 × 2,000 (seed 42)</span></div>
+            <div class="kv-row"><span class="kv-key">Temporal Boundary</span><span class="kv-val">2024-05-27 19:17:40</span></div>
+            <div class="kv-row"><span class="kv-key">Payload &gt; Pkt_Size</span><span class="kv-val">${state.boot.eda.anomalies.payload_gt_pkt.toLocaleString()} rows</span></div>
+          </div>
+        </div>`;
+      document.getElementById("insp-go-audit").addEventListener("click", () => setView("audit"));
+      document.getElementById("insp-go-limits").addEventListener("click", () => setView("findings"));
+      return;
+    }
+
+    if (mode === "model" && payload) {
+      const { row, cm, split } = payload;
+      const splitLabel = split === "temporal" ? "Chronological 80/20" : split === "cv5" ? "5-Fold CV (Confusion from Stratified 80/20)" : "Stratified 80/20 Holdout";
+      const cmHtml = cm
+        ? `<div class="kv-list">
+            <div class="kv-row"><span class="kv-key">True Negative (TN: 0→0)</span><span class="kv-val" style="color:var(--green)">${cm.tn.toLocaleString()}</span></div>
+            <div class="kv-row"><span class="kv-key">False Positive (FP: 0→1)</span><span class="kv-val" style="color:var(--red)">${cm.fp.toLocaleString()}</span></div>
+            <div class="kv-row"><span class="kv-key">False Negative (FN: 1→0)</span><span class="kv-val" style="color:var(--amber)">${cm.fn.toLocaleString()}</span></div>
+            <div class="kv-row"><span class="kv-key">True Positive (TP: 1→1)</span><span class="kv-val" style="color:var(--blue)">${cm.tp.toLocaleString()}</span></div>
+          </div>`
+        : `<p class="view-sub">Loading confusion matrix...</p>`;
+
+      host.innerHTML = `
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">${esc(row.Model)}</h3>
+            ${statusPill(row.ROC_AUC >= 0.5 ? "PASS" : "WARN")}
+          </div>
+          <p class="view-sub">${esc(splitLabel)}</p>
+          <div class="kv-list">
+            <div class="kv-row"><span class="kv-key">Accuracy</span><span class="kv-val">${Number(row.Accuracy).toFixed(4)}</span></div>
+            <div class="kv-row"><span class="kv-key">Precision</span><span class="kv-val">${Number(row.Precision).toFixed(4)}</span></div>
+            <div class="kv-row"><span class="kv-key">Recall</span><span class="kv-val">${Number(row.Recall).toFixed(4)}</span></div>
+            <div class="kv-row"><span class="kv-key">F1-Score</span><span class="kv-val">${Number(row.F1).toFixed(4)}</span></div>
+            <div class="kv-row"><span class="kv-key">ROC-AUC</span><span class="kv-val">${Number(row.ROC_AUC).toFixed(4)}</span></div>
+            <div class="kv-row"><span class="kv-key">PR-AUC</span><span class="kv-val">${Number(row.PR_AUC).toFixed(4)}</span></div>
+          </div>
+          <h4 class="card-title mt-md">2×2 Confusion Matrix (n = ${cm ? cm.n_test.toLocaleString() : "2,000"})</h4>
+          ${cm && cm.source ? `<p class="view-sub" style="margin-block-end:0.35rem;">Source: <code>${esc(cm.source)}</code></p>` : ""}
+          ${cmHtml}
+          <p class="view-sub">FP/FN reflect errors against raw encoded <code>Label = 1</code>, not confirmed security events.</p>
+        </div>`;
+      return;
+    }
+
+    if (mode === "check" && payload) {
+      host.innerHTML = `
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">${esc(payload.criterion)}</h3>
+            ${statusPill(payload.status)}
+          </div>
+          <div class="kv-list">
+            <div class="kv-row"><span class="kv-key">Check ID</span><span class="kv-val">${esc(payload.id)}</span></div>
+            <div class="kv-row"><span class="kv-key">Category</span><span class="kv-val">${esc(payload.category)}</span></div>
+            <div class="kv-row"><span class="kv-key">Observed</span><span class="kv-val">${esc(payload.observed)}</span></div>
+            <div class="kv-row"><span class="kv-key">Expected</span><span class="kv-val">${esc(payload.expected)}</span></div>
+          </div>
+          <p class="view-sub">${esc(payload.detail)}</p>
+        </div>`;
+      return;
+    }
+
+    if (mode === "generic" && payload) {
+      const items = (payload.pairs || [])
+        .map(([k, v]) => `<div class="kv-row"><span class="kv-key">${esc(k)}</span><span class="kv-val">${esc(v)}</span></div>`)
+        .join("");
+      host.innerHTML = `
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">${esc(payload.title)}</h3>
+            ${payload.badge ? statusPill(payload.badge) : ""}
+          </div>
+          <p class="view-sub">${esc(payload.body)}</p>
+          ${items ? `<div class="kv-list">${items}</div>` : ""}
+        </div>`;
+    }
+  }
+
+  async function inspectModelRow(row, split) {
+    openInspector("model", "MODEL DETAIL", { row, cm: null, split });
+    const cmSplit = split === "temporal" ? "temporal" : "stratified";
+    try {
+      const res = await fetch(`/api/confusion-matrix?model=${encodeURIComponent(row.Model)}&split=${encodeURIComponent(cmSplit)}`);
+      const cm = await res.json();
+      openInspector("model", "MODEL DETAIL", { row, cm, split });
+    } catch {
+      // Keep metrics visible even if request fails
+    }
+  }
+
+  function renderCurrentView() {
+    const host = document.getElementById("view-host");
+    switch (state.view) {
+      case "overview":
+        renderOverview(host);
+        break;
+      case "problem":
+        renderProblem(host);
+        break;
+      case "methodology":
+        renderMethodology(host);
+        break;
+      case "eda":
+        renderEda(host);
+        break;
+      case "results":
+        renderResults(host);
+        break;
+      case "audit":
+        renderAudit(host);
+        break;
+      case "ablation":
+        renderAblation(host);
+        break;
+      case "findings":
+        renderFindings(host);
+        break;
+      case "references":
+        renderReferences(host);
+        break;
+      default:
+        renderOverview(host);
+    }
+  }
+
+  function renderOverview(host) {
+    const { paper, eda, results, audit_log } = state.boot;
+    const baseRows = results[state.overviewSplit] || [];
+    const q = state.overviewFilter.trim().toLowerCase();
+    const filteredRows = q ? baseRows.filter((r) => r.Model.toLowerCase().includes(q)) : baseRows;
+
+    const bestBase = results.stratified.reduce((a, b) => (b.ROC_AUC > a.ROC_AUC ? b : a), results.stratified[0]);
+    const bestCv = results.cv5.reduce((a, b) => (b.Accuracy > a.Accuracy ? b : a), results.cv5[0]);
+    const flagsPct = (eda.anomalies.flags_missing / Math.max(1, eda.total_rows)) * 100;
+
+    const kpis = [
+      {
+        label: "DATASET RECORDS",
+        val: eda.total_rows.toLocaleString(),
+        spark: eda.devices.map((d) => d.total),
+        color: "var(--lime)",
+        delta: `${eda.devices.length} devices × 1,000 rows`,
+        deltaCls: "delta-good",
+      },
+      {
+        label: "FLAGS MISSINGNESS",
+        val: `${flagsPct.toFixed(2)}%`,
+        spark: [0, 0, 0, 0, eda.anomalies.flags_missing, 0, 0],
+        color: "var(--amber)",
+        delta: `${eda.anomalies.flags_missing.toLocaleString()} missing Flags`,
+        deltaCls: "delta-warn",
+      },
+      {
+        label: "BEST HOLDOUT ROC-AUC",
+        val: Number(bestBase.ROC_AUC).toFixed(4),
+        spark: results.stratified.map((r) => r.ROC_AUC),
+        color: "var(--red)",
+        delta: `Near chance · ${bestBase.Model}`,
+        deltaCls: "delta-bad",
+      },
+      {
+        label: "5-FOLD CV ACCURACY",
+        val: Number(bestCv.Accuracy).toFixed(4),
+        spark: results.cv5.map((r) => r.Accuracy),
+        color: "var(--green)",
+        delta: `±${Number(bestCv.Accuracy_std).toFixed(4)} SD · ${bestCv.Model}`,
+        deltaCls: "delta-warn",
+      },
+    ];
+
+    host.innerHTML = `
+      <div class="view-header">
+        <div>
+          <p class="view-kicker">ONGOING RESEARCH AUDIT · UPES DEHRADUN</p>
+          <h1 class="view-title">${esc(paper.title)}</h1>
+          <p class="view-sub">${esc(paper.authors.join(" · "))}</p>
+        </div>
+      </div>
+
+      <section class="kpi-row" aria-label="Key project metrics">
+        ${kpis
+          .map(
+            (k) => `
+          <article class="kpi-card">
+            <div class="kpi-label">${esc(k.label)}</div>
+            <div class="kpi-val">${esc(k.val)}</div>
+            <div class="kpi-spark">${buildSparkline(k.spark, k.color)}</div>
+            <div class="kpi-delta ${k.deltaCls}">${esc(k.delta)}</div>
+          </article>`
+          )
+          .join("")}
+      </section>
+
+      <div class="toolbar-row">
+        <div class="tablist" role="tablist" aria-label="Overview split selector">
+          <button type="button" role="tab" aria-selected="${state.overviewSplit === "stratified"}" data-osplit="stratified">Stratified 80/20</button>
+          <button type="button" role="tab" aria-selected="${state.overviewSplit === "cv5"}" data-osplit="cv5">5-Fold CV</button>
+          <button type="button" role="tab" aria-selected="${state.overviewSplit === "temporal"}" data-osplit="temporal">Chronological 80/20</button>
+        </div>
+        <input type="search" class="inline-filter" id="overview-filter-input" placeholder="Filter by model name..." value="${esc(state.overviewFilter)}">
+      </div>
+
+      <div tabindex="0" role="region" aria-labelledby="ov-table-cap" class="table-wrapper">
+        <table class="data-table">
+          <caption id="ov-table-cap">Baseline classifier results — click a row to inspect confusion matrix</caption>
+          <thead>
+            <tr>
+              <th scope="col">Classifier</th>
+              <th scope="col" class="num">Accuracy</th>
+              <th scope="col" class="num">Precision</th>
+              <th scope="col" class="num">Recall</th>
+              <th scope="col" class="num">F1</th>
+              <th scope="col" class="num">ROC-AUC</th>
+              <th scope="col" class="num">PR-AUC</th>
+              <th scope="col">Audit Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filteredRows
+              .map(
+                (r) => `
+              <tr data-model="${esc(r.Model)}">
+                <th scope="row">${esc(r.Model)}</th>
+                <td class="num" data-label="Accuracy">${Number(r.Accuracy).toFixed(4)}</td>
+                <td class="num" data-label="Precision">${Number(r.Precision).toFixed(4)}</td>
+                <td class="num" data-label="Recall">${Number(r.Recall).toFixed(4)}</td>
+                <td class="num" data-label="F1">${Number(r.F1).toFixed(4)}</td>
+                <td class="num" data-label="ROC-AUC">${Number(r.ROC_AUC).toFixed(4)}</td>
+                <td class="num" data-label="PR-AUC">${Number(r.PR_AUC).toFixed(4)}</td>
+                <td data-label="Status">${statusPill("Near Chance")}</td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+
+      <section class="events-strip" aria-label="Recent audit events">
+        <div class="nav-group-label" style="padding-inline:0;margin-block-end:0.4rem;">RECENT AUDIT EVENTS</div>
+        ${audit_log
+          .slice(0, 6)
+          .map(
+            (ev) => `
+          <div class="event-row">
+            <span style="color:var(--ink-dim)">${esc(ev.ts)}</span>
+            <span style="color:${ev.level === "WARN" ? "var(--amber)" : "var(--green)"}">${esc(ev.level)}</span>
+            <span>${esc(ev.msg)}</span>
+          </div>`
+          )
+          .join("")}
+      </section>`;
+
+    host.querySelectorAll("[data-osplit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.overviewSplit = btn.dataset.osplit;
+        renderOverview(host);
+      });
+    });
+
+    document.getElementById("overview-filter-input").addEventListener("input", (e) => {
+      state.overviewFilter = e.target.value;
+      renderOverview(host);
+      document.getElementById("overview-filter-input").focus();
+    });
+
+    host.querySelectorAll("tbody tr[data-model]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        host.querySelectorAll("tbody tr").forEach((r) => r.classList.remove("is-selected"));
+        tr.classList.add("is-selected");
+        const modelRow = filteredRows.find((x) => x.Model === tr.dataset.model);
+        if (modelRow) inspectModelRow(modelRow, state.overviewSplit);
+      });
+    });
+  }
+
+  function renderProblem(host) {
+    const { problem_gap, paper } = state.boot;
+    host.innerHTML = `
+      <div class="view-header">
+        <div>
+          <p class="view-kicker">SECTION I · PROBLEM &amp; GAP</p>
+          <h1 class="view-title">Problem Formulation &amp; Research Questions</h1>
+          <p class="view-sub">${esc(paper.abstract)}</p>
+        </div>
+      </div>
+
+      <div class="card-grid-2">
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Formal Task</h2>${statusPill("Baseline")}</div>
+          <pre class="code-block"><code>${esc(problem_gap.formulation)}</code></pre>
+          <p class="view-sub mt-md">${esc(problem_gap.central_risk)}</p>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Scope &amp; Assumptions</h2>${statusPill("WARN")}</div>
+          <p class="view-sub">${esc(problem_gap.scope_assumptions)}</p>
+        </article>
+      </div>
+
+      <h2 class="card-title mt-md" style="margin-block-end:0.65rem;">Research Questions (Click card to inspect)</h2>
+      <div class="card-grid-3">
+        ${problem_gap.research_questions
+          .map(
+            (rq) => `
+          <button type="button" class="subgrid-card" data-rq="${esc(rq.id)}">
+            <div class="card-head" style="margin:0;">
+              <span class="mono" style="color:var(--lime);font-weight:700;">${esc(rq.id)}</span>
+              ${statusPill(rq.status)}
+            </div>
+            <strong style="color:var(--ink);font-size:0.94rem;">${esc(rq.title)}</strong>
+            <span class="view-sub" style="margin:0;">${esc(rq.question)}</span>
+          </button>`
+          )
+          .join("")}
+      </div>`;
+
+    host.querySelectorAll("[data-rq]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rq = problem_gap.research_questions.find((r) => r.id === btn.dataset.rq);
+        if (rq) {
+          openInspector("generic", "RESEARCH QUESTION", {
+            title: `${rq.id}: ${rq.title}`,
+            badge: rq.status,
+            body: rq.question,
+            pairs: [["Observed Answer", rq.answer]],
+          });
+        }
+      });
+    });
+  }
+
+  function renderMethodology(host) {
+    const { feature_policy, methodology } = state.boot;
+    const filteredPolicy =
+      state.policyRoleFilter === "ALL"
+        ? feature_policy
+        : feature_policy.filter((p) => p.role.toUpperCase() === state.policyRoleFilter);
+
+    host.innerHTML = `
+      <div class="view-header">
+        <div>
+          <p class="view-kicker">SECTION II · DATASET &amp; METHODOLOGY</p>
+          <h1 class="view-title">Leakage-Control Feature Policy &amp; Pipeline</h1>
+          <p class="view-sub">8 retained features · 3 excluded identifier/time columns · 1 binary target · strict in-fold ColumnTransformer.</p>
+        </div>
+      </div>
+
+      <div class="toolbar-row">
+        <div class="tablist" role="tablist" aria-label="Feature policy filter">
+          ${["ALL", "RETAINED", "EXCLUDED", "TARGET"]
+            .map(
+              (r) =>
+                `<button type="button" role="tab" aria-selected="${state.policyRoleFilter === r}" data-prole="${r}">${r}</button>`
+            )
+            .join("")}
+        </div>
+      </div>
+
+      <div tabindex="0" role="region" aria-labelledby="fp-cap" class="table-wrapper">
+        <table class="data-table">
+          <caption id="fp-cap">12-column dataset schema and leakage policy</caption>
+          <thead>
+            <tr>
+              <th scope="col">Column</th>
+              <th scope="col">Role</th>
+              <th scope="col">Kind</th>
+              <th scope="col">In-Fold Preprocessing</th>
+              <th scope="col">Audit Rationale</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filteredPolicy
+              .map(
+                (p) => `
+              <tr data-col="${esc(p.column)}">
+                <th scope="row"><code>${esc(p.column)}</code></th>
+                <td data-label="Role">${statusPill(p.role === "Retained" ? "PASS" : p.role === "Excluded" ? "FAIL" : "WARN")}</td>
+                <td data-label="Kind">${esc(p.kind)}</td>
+                <td data-label="Preprocessing">${esc(p.preprocessing)}</td>
+                <td data-label="Rationale">${esc(p.rationale)}</td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card-grid-2 mt-md">
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Five Baseline Classifiers</h2></div>
+          <div class="kv-list">
+            ${methodology.models
+              .map(
+                (m) => `<div class="kv-row"><span class="kv-key">${esc(m.name)} (${esc(m.family)})</span><span class="kv-val">${esc(m.holdout_cv_cfg)}</span></div>`
+              )
+              .join("")}
+          </div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Three Evaluation Splits</h2></div>
+          <div class="kv-list">
+            ${methodology.split_protocols
+              .map(
+                (s) => `<div class="kv-row"><span class="kv-key">${esc(s.name)}</span><span class="kv-val">${esc(s.train_n)} / ${esc(s.test_n)}</span></div>`
+              )
+              .join("")}
+          </div>
+        </article>
+      </div>`;
+
+    host.querySelectorAll("[data-prole]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.policyRoleFilter = b.dataset.prole;
+        renderMethodology(host);
+      });
+    });
+
+    host.querySelectorAll("tbody tr[data-col]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const entry = feature_policy.find((x) => x.column === tr.dataset.col);
+        if (entry) {
+          openInspector("generic", "COLUMN POLICY", {
+            title: entry.column,
+            badge: entry.role,
+            body: entry.rationale,
+            pairs: [
+              ["Role", entry.role],
+              ["Kind", entry.kind],
+              ["Preprocessing", entry.preprocessing],
+            ],
+          });
+        }
+      });
+    });
+  }
+
+  async function refreshEda() {
+    const { device, protocol, activity, flags } = state.edaFilters;
+    const qs = new URLSearchParams({ device, protocol, activity, flags });
+    const res = await fetch(`/api/eda?${qs.toString()}`);
+    state.edaData = await res.json();
+    if (state.view === "eda") renderEda(document.getElementById("view-host"));
+  }
+
+  function renderEda(host) {
+    const eda = state.edaData || state.boot.eda;
+    const opts = eda.filter_options;
+
+    host.innerHTML = `
+      <div class="view-header">
+        <div>
+          <p class="view-kicker">SECTION III · EXPLORATORY DATA ANALYSIS</p>
+          <h1 class="view-title">Interactive Slice Audit (${eda.filtered_rows.toLocaleString()} / ${eda.total_rows.toLocaleString()} rows)</h1>
+          <p class="view-sub">Live pandas slice filtering on <code>${esc(state.boot.dataset_meta.name)}</code>.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="form-grid">
+          <div class="field-group">
+            <label for="eda-dev">Device_Type</label>
+            <select id="eda-dev">${opts.devices.map((v) => `<option ${v === state.edaFilters.device ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
+          </div>
+          <div class="field-group">
+            <label for="eda-proto">Protocol</label>
+            <select id="eda-proto">${opts.protocols.map((v) => `<option ${v === state.edaFilters.protocol ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
+          </div>
+          <div class="field-group">
+            <label for="eda-act">Activity</label>
+            <select id="eda-act">${opts.activities.map((v) => `<option ${v === state.edaFilters.activity ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
+          </div>
+          <div class="field-group">
+            <label for="eda-flags">Flags</label>
+            <select id="eda-flags">${opts.flags.map((v) => `<option ${v === state.edaFilters.flags ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
+          </div>
+        </div>
+      </div>
+
+      <div class="card-grid-2 mt-md">
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Label Balance &amp; Protocol Split</h2><span class="mono">${eda.filtered_rows.toLocaleString()} rows</span></div>
+          <div id="eda-svg-bal" class="svg-host"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Device Category Label Counts</h2><span class="mono">${eda.devices.length} devices</span></div>
+          <div id="eda-svg-dev" class="svg-host"></div>
+        </article>
+      </div>
+
+      <article class="card mt-md">
+        <div class="card-head">
+          <h2 class="card-title">Numeric Summary &amp; Anomaly Counters</h2>
+          <span class="pill pill-warn">Payload &gt; Packet_Size: ${eda.anomalies.payload_gt_pkt.toLocaleString()}</span>
+        </div>
+        <div tabindex="0" role="region" aria-labelledby="eda-num-cap" class="table-wrapper">
+          <table class="data-table">
+            <caption id="eda-num-cap">Numeric summary statistics</caption>
+            <thead>
+              <tr>
+                <th scope="col">Feature</th>
+                <th scope="col" class="num">Count</th>
+                <th scope="col" class="num">Mean</th>
+                <th scope="col" class="num">Median</th>
+                <th scope="col" class="num">Std</th>
+                <th scope="col" class="num">Min</th>
+                <th scope="col" class="num">Max</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${eda.numeric_stats
+                .map(
+                  (s) => `
+                <tr>
+                  <th scope="row"><code>${esc(s.feature)}</code></th>
+                  <td class="num" data-label="Count">${s.count.toLocaleString()}</td>
+                  <td class="num" data-label="Mean">${s.mean.toFixed(2)}</td>
+                  <td class="num" data-label="Median">${s.median.toFixed(2)}</td>
+                  <td class="num" data-label="Std">${s.std.toFixed(2)}</td>
+                  <td class="num" data-label="Min">${s.min.toLocaleString()}</td>
+                  <td class="num" data-label="Max">${s.max.toLocaleString()}</td>
+                </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </article>`;
+
+    // Render SVG 1: Label & Protocol
+    const balHost = document.getElementById("eda-svg-bal");
+    const svg1 = svgEl("svg", { viewBox: "0 0 460 190" });
+    const tot = Math.max(1, eda.filtered_rows);
+    [
+      { label: "Label 0", val: eda.label_balance.label0, color: "#34d399", y: 20 },
+      { label: "Label 1", val: eda.label_balance.label1, color: "#eab308", y: 54 },
+    ].forEach((b) => {
+      const w = (b.val / tot) * 260;
+      svg1.appendChild(svgEl("text", { x: 8, y: b.y + 15, fill: "#94a3b8", "font-size": 11.5 }, b.label));
+      const rect = svgEl("rect", { x: 76, y: b.y, width: Math.max(2, w), height: 20, rx: 4, fill: b.color });
+      attachTooltip(rect, `${b.label}: ${b.val.toLocaleString()} (${((b.val / tot) * 100).toFixed(2)}%)`);
+      svg1.appendChild(rect);
+      svg1.appendChild(svgEl("text", { x: 76 + w + 8, y: b.y + 14, fill: "#edf2f7", "font-size": 11, "font-family": "monospace" }, `${b.val.toLocaleString()}`));
+    });
+    eda.protocols.forEach((p, idx) => {
+      const y = 110 + idx * 32;
+      const w0 = (p.label0 / tot) * 260;
+      const w1 = (p.label1 / tot) * 260;
+      svg1.appendChild(svgEl("text", { x: 8, y: y + 15, fill: "#94a3b8", "font-size": 11.5, "font-weight": 700 }, p.protocol));
+      const r0 = svgEl("rect", { x: 76, y, width: Math.max(1, w0), height: 18, rx: 3, fill: "#34d399" });
+      attachTooltip(r0, `${p.protocol} Label 0: ${p.label0.toLocaleString()}`);
+      const r1 = svgEl("rect", { x: 76 + w0 + 2, y, width: Math.max(1, w1), height: 18, rx: 3, fill: "#eab308" });
+      attachTooltip(r1, `${p.protocol} Label 1: ${p.label1.toLocaleString()}`);
+      svg1.appendChild(r0);
+      svg1.appendChild(r1);
+      svg1.appendChild(svgEl("text", { x: 76 + w0 + w1 + 10, y: y + 14, fill: "#edf2f7", "font-size": 11, "font-family": "monospace" }, `${p.total.toLocaleString()}`));
+    });
+    balHost.appendChild(svg1);
+
+    // Render SVG 2: Device Breakdown
+    const devHost = document.getElementById("eda-svg-dev");
+    const svg2 = svgEl("svg", { viewBox: "0 0 480 265" });
+    const maxDev = Math.max(1, ...eda.devices.map((d) => d.total));
+    eda.devices.forEach((d, i) => {
+      const y = 10 + i * 25;
+      const w0 = (d.label0 / maxDev) * 220;
+      const w1 = (d.label1 / maxDev) * 220;
+      svg2.appendChild(svgEl("text", { x: 4, y: y + 13, fill: "#94a3b8", "font-size": 10.5 }, d.device));
+      const r0 = svgEl("rect", { x: 145, y, width: Math.max(1, w0), height: 16, rx: 3, fill: "#34d399" });
+      attachTooltip(r0, `${d.device} Label 0: ${d.label0}`);
+      const r1 = svgEl("rect", { x: 145 + w0 + 1, y, width: Math.max(1, w1), height: 16, rx: 3, fill: "#eab308" });
+      attachTooltip(r1, `${d.device} Label 1: ${d.label1}`);
+      svg2.appendChild(r0);
+      svg2.appendChild(r1);
+      svg2.appendChild(svgEl("text", { x: 145 + w0 + w1 + 8, y: y + 12, fill: "#edf2f7", "font-size": 10, "font-family": "monospace" }, `${d.label0}/${d.label1}`));
+    });
+    devHost.appendChild(svg2);
+
+    document.getElementById("eda-dev").addEventListener("change", (e) => { state.edaFilters.device = e.target.value; refreshEda(); });
+    document.getElementById("eda-proto").addEventListener("change", (e) => { state.edaFilters.protocol = e.target.value; refreshEda(); });
+    document.getElementById("eda-act").addEventListener("change", (e) => { state.edaFilters.activity = e.target.value; refreshEda(); });
+    document.getElementById("eda-flags").addEventListener("change", (e) => { state.edaFilters.flags = e.target.value; refreshEda(); });
+  }
+
+  function renderResults(host) {
+    const rows = state.boot.results[state.resultsSplit] || [];
+    const hasStd = state.resultsSplit === "cv5";
+    const m = state.resultsMetric;
+
+    host.innerHTML = `
+      <div class="view-header">
+        <div>
+          <p class="view-kicker">SECTION IV · MODEL &amp; SPLIT RESULTS</p>
+          <h1 class="view-title">Multi-Split Classifier Comparison</h1>
+          <p class="view-sub">Click any row to compute &amp; inspect its 2×2 Confusion Matrix in the right inspector.</p>
+        </div>
+      </div>
+
+      <div class="toolbar-row">
+        <div class="tablist" role="tablist" aria-label="Evaluation strategy tabs">
+          <button type="button" role="tab" aria-selected="${state.resultsSplit === "stratified"}" data-rsplit="stratified">Held-Out 80/20</button>
+          <button type="button" role="tab" aria-selected="${state.resultsSplit === "cv5"}" data-rsplit="cv5">5-Fold Stratified CV</button>
+          <button type="button" role="tab" aria-selected="${state.resultsSplit === "temporal"}" data-rsplit="temporal">Chronological 80/20</button>
+        </div>
+        <select class="inline-filter" id="res-metric-select" aria-label="Select chart metric">
+          ${["ROC_AUC", "Accuracy", "PR_AUC", "F1", "Precision", "Recall"]
+            .map((k) => `<option value="${k}" ${m === k ? "selected" : ""}>Metric: ${k}</option>`)
+            .join("")}
+        </select>
+      </div>
+
+      <article class="card">
+        <div id="results-svg-host" class="svg-host"></div>
+      </article>
+
+      <div tabindex="0" role="region" aria-labelledby="res-cap" class="table-wrapper mt-md">
+        <table class="data-table">
+          <caption id="res-cap">Classifier metrics for selected split</caption>
+          <thead>
+            <tr>
+              <th scope="col">Model</th>
+              <th scope="col" class="num">Accuracy</th>
+              <th scope="col" class="num">Precision</th>
+              <th scope="col" class="num">Recall</th>
+              <th scope="col" class="num">F1</th>
+              <th scope="col" class="num">ROC-AUC</th>
+              <th scope="col" class="num">PR-AUC</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows
+              .map((r) => {
+                const fmt = (k) =>
+                  hasStd && r[`${k}_std`] !== undefined
+                    ? `${Number(r[k]).toFixed(4)} ± ${Number(r[`${k}_std`]).toFixed(4)}`
+                    : Number(r[k]).toFixed(4);
+                return `
+                  <tr data-rmodel="${esc(r.Model)}">
+                    <th scope="row">${esc(r.Model)}</th>
+                    <td class="num" data-label="Accuracy">${fmt("Accuracy")}</td>
+                    <td class="num" data-label="Precision">${fmt("Precision")}</td>
+                    <td class="num" data-label="Recall">${fmt("Recall")}</td>
+                    <td class="num" data-label="F1">${fmt("F1")}</td>
+                    <td class="num" data-label="ROC-AUC">${fmt("ROC_AUC")}</td>
+                    <td class="num" data-label="PR-AUC">${fmt("PR_AUC")}</td>
+                  </tr>`;
+              })
+              .join("")}
+          </tbody>
+        </table>
+      </div>`;
+
+    // SVG Bar chart with 0.50 chance baseline
+    const svgHost = document.getElementById("results-svg-host");
+    const width = 680;
+    const height = 235;
+    const margin = { top: 24, right: 20, bottom: 38, left: 48 };
+    const plotW = width - margin.left - margin.right;
+    const plotH = height - margin.top - margin.bottom;
+    const yToPx = (val) => margin.top + plotH - (val / 0.65) * plotH;
+
+    const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}` });
+    [0, 0.2, 0.4, 0.5, 0.6].forEach((tick) => {
+      const y = yToPx(tick);
+      const isChance = tick === 0.5;
+      svg.appendChild(
+        svgEl("line", {
+          x1: margin.left,
+          y1: y,
+          x2: width - margin.right,
+          y2: y,
+          stroke: isChance ? "#eab308" : "#23292e",
+          "stroke-dasharray": isChance ? "5 4" : "none",
+          "stroke-width": isChance ? 1.5 : 1,
+        })
+      );
+      svg.appendChild(
+        svgEl("text", { x: margin.left - 8, y: y + 4, "text-anchor": "end", fill: isChance ? "#eab308" : "#8a949e", "font-size": 10.5, "font-family": "monospace" }, tick.toFixed(1))
+      );
+    });
+
+    const slotW = plotW / Math.max(1, rows.length);
+    const barW = Math.min(64, slotW * 0.55);
+    rows.forEach((r, idx) => {
+      const val = Number(r[m]);
+      const std = hasStd ? Number(r[`${m}_std`] || 0) : 0;
+      const cx = margin.left + idx * slotW + slotW / 2;
+      const top = yToPx(val);
+      const rect = svgEl("rect", {
+        x: cx - barW / 2,
+        y: top,
+        width: barW,
+        height: Math.max(2, yToPx(0) - top),
+        rx: 4,
+        fill: val >= 0.5 ? "#d4f038" : "#60a5fa",
+      });
+      attachTooltip(rect, hasStd ? `${r.Model} · ${m}: ${val.toFixed(4)} ± ${std.toFixed(4)}` : `${r.Model} · ${m}: ${val.toFixed(4)}`);
+      svg.appendChild(rect);
+
+      if (hasStd && std > 0) {
+        const yt = yToPx(Math.min(0.65, val + std));
+        const yb = yToPx(Math.max(0, val - std));
+        svg.appendChild(svgEl("line", { x1: cx, y1: yt, x2: cx, y2: yb, stroke: "#edf2f7", "stroke-width": 1.5 }));
+      }
+
+      svg.appendChild(svgEl("text", { x: cx, y: top - 6, "text-anchor": "middle", fill: "#edf2f7", "font-size": 10.5, "font-family": "monospace" }, val.toFixed(4)));
+      svg.appendChild(svgEl("text", { x: cx, y: height - 14, "text-anchor": "middle", fill: "#8a949e", "font-size": 11 }, r.Model));
+    });
+    svgHost.appendChild(svg);
+
+    host.querySelectorAll("[data-rsplit]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.resultsSplit = b.dataset.rsplit;
+        renderResults(host);
+      });
+    });
+    document.getElementById("res-metric-select").addEventListener("change", (e) => {
+      state.resultsMetric = e.target.value;
+      renderResults(host);
+    });
+    host.querySelectorAll("tbody tr[data-rmodel]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        host.querySelectorAll("tbody tr").forEach((x) => x.classList.remove("is-selected"));
+        tr.classList.add("is-selected");
+        const row = rows.find((x) => x.Model === tr.dataset.rmodel);
+        if (row) inspectModelRow(row, state.resultsSplit);
+      });
+    });
+  }
+
+  function renderAudit(host) {
+    const { summary, checks } = state.boot.verification;
+    const list =
+      state.auditStatusFilter === "ALL"
+        ? checks
+        : checks.filter((c) => c.status === state.auditStatusFilter);
+
+    host.innerHTML = `
+      <div class="view-header">
+        <div>
+          <p class="view-kicker">DATASET AUDIT &amp; VERIFICATION SUITE</p>
+          <h1 class="view-title">${summary.pass} PASS · ${summary.warn} WARN · ${summary.fail} FAIL</h1>
+          <p class="view-sub">Automated verification across schema, physical consistency, balance, and split isolation.</p>
+        </div>
+        <button type="button" class="btn-secondary" id="download-audit-json">Export JSON Report</button>
+      </div>
+
+      <div class="toolbar-row">
+        <div class="tablist" role="tablist" aria-label="Audit status filter">
+          ${["ALL", "PASS", "WARN", "FAIL"]
+            .map((s) => `<button type="button" role="tab" aria-selected="${state.auditStatusFilter === s}" data-astat="${s}">${s}</button>`)
+            .join("")}
+        </div>
+      </div>
+
+      <div tabindex="0" role="region" aria-labelledby="aud-cap" class="table-wrapper">
+        <table class="data-table">
+          <caption id="aud-cap">Dataset verification scorecard</caption>
+          <thead>
+            <tr>
+              <th scope="col">ID</th>
+              <th scope="col">Category</th>
+              <th scope="col">Criterion</th>
+              <th scope="col">Status</th>
+              <th scope="col">Observed</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${list
+              .map(
+                (c) => `
+              <tr data-chk="${esc(c.id)}">
+                <th scope="row" class="mono">${esc(c.id)}</th>
+                <td data-label="Category">${esc(c.category)}</td>
+                <td data-label="Criterion">${esc(c.criterion)}</td>
+                <td data-label="Status">${statusPill(c.status)}</td>
+                <td data-label="Observed" class="mono">${esc(c.observed)}</td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>`;
+
+    host.querySelectorAll("[data-astat]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.auditStatusFilter = b.dataset.astat;
+        renderAudit(host);
+      });
+    });
+
+    host.querySelectorAll("tbody tr[data-chk]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        host.querySelectorAll("tbody tr").forEach((x) => x.classList.remove("is-selected"));
+        tr.classList.add("is-selected");
+        const chk = checks.find((x) => x.id === tr.dataset.chk);
+        if (chk) openInspector("check", "VERIFICATION DETAIL", chk);
+      });
+    });
+
+    document.getElementById("download-audit-json").addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(state.boot.verification, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "iot_verification_report.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+  }
+
+  function renderAblation(host) {
+    host.innerHTML = `
+      <div class="view-header">
+        <div>
+          <p class="view-kicker">INTERACTIVE ABLATION LAB · SCIKIT-LEARN BACKEND</p>
+          <h1 class="view-title">Controlled Feature &amp; Encoding Ablation Runner</h1>
+          <p class="view-sub">Run live experiments in Python with strict in-fold preprocessing and compare against the ~0.50 baseline.</p>
+        </div>
+      </div>
+
+      <article class="card">
+        <form id="ablation-form" class="form-grid">
+          <div class="field-group">
+            <label for="ab-subset">Feature Subset</label>
+            <select id="ab-subset">
+              <option value="baseline">Baseline (8 features)</option>
+              <option value="numeric_only">Numeric Only (4 features)</option>
+              <option value="categorical_only">Categorical Only (4 features)</option>
+              <option value="packet_proto_device">Packet + Protocol + Device (6)</option>
+              <option value="leakage_ip_test">Leakage Stress Test (+ Src_IP, Dst_IP)</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="ab-port">Port Encoding</label>
+            <select id="ab-port">
+              <option value="numeric">Numeric + StandardScaler (Baseline)</option>
+              <option value="buckets">Service-Port Buckets (OneHot)</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="ab-flags">Flags Strategy</label>
+            <select id="ab-flags">
+              <option value="mode">Mode Impute (Baseline)</option>
+              <option value="indicator">Mode Impute + Missing Indicator</option>
+              <option value="explicit_missing">Explicit 'MISSING' Category</option>
+              <option value="drop">Drop Flags Column</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="ab-split">Split Strategy</label>
+            <select id="ab-split">
+              <option value="stratified">Stratified Holdout (80/20)</option>
+              <option value="cv5">5-Fold Stratified CV</option>
+              <option value="temporal">Chronological Holdout (80/20)</option>
+              <option value="device_group">Device-Grouped Split (GroupKFold)</option>
+            </select>
+          </div>
+        </form>
+        <div class="btn-row">
+          <button type="button" class="btn-primary" id="run-ablation-btn">Run Ablation Experiment</button>
+        </div>
+        <div id="ablation-status" class="view-sub"></div>
+      </article>
+
+      <div id="ablation-results-host" class="mt-md"></div>`;
+
+    if (state.lastAblation) renderAblationOutput();
+
+    document.getElementById("run-ablation-btn").addEventListener("click", async () => {
+      const btn = document.getElementById("run-ablation-btn");
+      const statusEl = document.getElementById("ablation-status");
+      btn.disabled = true;
+      statusEl.textContent = "Running scikit-learn pipeline inside backend...";
+      try {
+        const body = {
+          feature_subset: document.getElementById("ab-subset").value,
+          port_encoding: document.getElementById("ab-port").value,
+          flags_strategy: document.getElementById("ab-flags").value,
+          split_strategy: document.getElementById("ab-split").value,
+        };
+        const res = await fetch("/api/ablation", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        state.lastAblation = data;
+        state.boot.audit_log = data.audit_log;
+        const top = data.results.reduce((a, b) => (b.ROC_AUC > a.ROC_AUC ? b : a), data.results[0]);
+        state.ablationHistory.unshift({ ...body, top_model: top.Model, accuracy: top.Accuracy, roc_auc: top.ROC_AUC });
+        statusEl.textContent = `Completed (${body.split_strategy}): Top ROC-AUC ${top.ROC_AUC.toFixed(4)} (${top.Model})`;
+        renderAblationOutput();
+      } catch (err) {
+        statusEl.textContent = `Ablation error: ${err}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  function renderAblationOutput() {
+    const outHost = document.getElementById("ablation-results-host");
+    if (!outHost || !state.lastAblation) return;
+    const { config, results } = state.lastAblation;
+
+    outHost.innerHTML = `
+      <div tabindex="0" role="region" aria-labelledby="ab-cap" class="table-wrapper">
+        <table class="data-table">
+          <caption id="ab-cap">Live ablation experiment results</caption>
+          <thead>
+            <tr>
+              <th scope="col">Model</th>
+              <th scope="col" class="num">Accuracy</th>
+              <th scope="col" class="num">Precision</th>
+              <th scope="col" class="num">Recall</th>
+              <th scope="col" class="num">F1</th>
+              <th scope="col" class="num">ROC-AUC</th>
+              <th scope="col" class="num">PR-AUC</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${results
+              .map(
+                (r) => `
+              <tr>
+                <th scope="row">${esc(r.Model)}</th>
+                <td class="num" data-label="Accuracy">${r.Accuracy.toFixed(4)}</td>
+                <td class="num" data-label="Precision">${r.Precision.toFixed(4)}</td>
+                <td class="num" data-label="Recall">${r.Recall.toFixed(4)}</td>
+                <td class="num" data-label="F1">${r.F1.toFixed(4)}</td>
+                <td class="num" data-label="ROC-AUC">${r.ROC_AUC.toFixed(4)}</td>
+                <td class="num" data-label="PR-AUC">${r.PR_AUC.toFixed(4)}</td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+      <p class="view-sub mt-md">Active categoricals: <code>${esc(config.active_cat_cols.join(", "))}</code> · Active numerics: <code>${esc(config.active_num_cols.join(", "))}</code></p>`;
+  }
+
+  function renderFindings(host) {
+    const { preliminary_findings, limitations, future_ablation_plan, transparency_checklist } = state.boot.findings_limitations;
+    host.innerHTML = `
+      <div class="view-header">
+        <div>
+          <p class="view-kicker">SECTION V · PRELIMINARY FINDINGS &amp; LIMITATIONS</p>
+          <h1 class="view-title">Audit Interpretation, Validity Threats &amp; Next Steps</h1>
+        </div>
+      </div>
+
+      <div class="card-grid-2">
+        ${preliminary_findings
+          .map(
+            (f) => `
+          <article class="card">
+            <div class="card-head">
+              <h2 class="card-title">${esc(f.id)}: ${esc(f.title)}</h2>
+              ${statusPill(f.severity)}
+            </div>
+            <p class="view-sub">${esc(f.summary)}</p>
+          </article>`
+          )
+          .join("")}
+      </div>
+
+      <div tabindex="0" role="region" aria-labelledby="lim-cap" class="table-wrapper mt-md">
+        <table class="data-table">
+          <caption id="lim-cap">Study limitations and validity gaps</caption>
+          <thead>
+            <tr>
+              <th scope="col">ID</th>
+              <th scope="col">Dimension</th>
+              <th scope="col">Status</th>
+              <th scope="col">Detail</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${limitations
+              .map(
+                (l) => `
+              <tr>
+                <th scope="row" class="mono">${esc(l.id)}</th>
+                <td data-label="Dimension">${esc(l.dimension)}</td>
+                <td data-label="Status">${statusPill(l.status === "Information Required" ? "WARN" : "PASS")}</td>
+                <td data-label="Detail">${esc(l.detail)}</td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card-grid-2 mt-md">
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Dataset Transparency Checklist (9 Items)</h2></div>
+          <div class="kv-list">
+            ${transparency_checklist
+              .map(
+                (t) => `<div class="kv-row"><span class="kv-key">${esc(t.item)}</span><span class="kv-val">${statusPill(t.status)}</span></div>`
+              )
+              .join("")}
+          </div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2 class="card-title">Proposed Feature-Ablation Plan</h2></div>
+          <div class="kv-list">
+            ${future_ablation_plan
+              .map((step) => `<div class="kv-row"><span class="kv-key">${esc(step)}</span></div>`)
+              .join("")}
+          </div>
+        </article>
+      </div>`;
+  }
+
+  function renderReferences(host) {
+    const { references, paper } = state.boot;
+    host.innerHTML = `
+      <div class="view-header">
+        <div>
+          <p class="view-kicker">SECTION VI · REFERENCES &amp; MANUSCRIPT METADATA</p>
+          <h1 class="view-title">Bibliography &amp; Artifact Provenance</h1>
+          <p class="view-sub">${esc(paper.affiliation)}</p>
+        </div>
+      </div>
+
+      <div tabindex="0" role="region" aria-labelledby="ref-cap" class="table-wrapper">
+        <table class="data-table">
+          <caption id="ref-cap">IEEE Manuscript References</caption>
+          <thead>
+            <tr>
+              <th scope="col">Ref</th>
+              <th scope="col">Type</th>
+              <th scope="col">Citation</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${references
+              .map(
+                (r) => `
+              <tr>
+                <th scope="row" class="mono">${esc(r.key)}</th>
+                <td data-label="Type">${statusPill(r.type)}</td>
+                <td data-label="Citation" style="white-space:normal;">${esc(r.citation)}</td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>`;
+  }
+
+  function setupGlobalChrome() {
+    document.querySelectorAll(".nav-item[data-view]").forEach((btn) => {
+      btn.addEventListener("click", () => setView(btn.dataset.view));
+    });
+
+    document.getElementById("mobile-nav-btn").addEventListener("click", () => {
+      const sb = document.getElementById("left-sidebar");
+      const open = sb.classList.toggle("is-open");
+      document.getElementById("mobile-nav-btn").setAttribute("aria-expanded", String(open));
+    });
+
+    document.getElementById("inspector-reset-btn").addEventListener("click", () => {
+      openInspector("provenance", "PROVENANCE GATE", null);
+    });
+
+    const themeBtn = document.getElementById("theme-toggle-btn");
+    themeBtn.addEventListener("click", () => {
+      const isLight = document.documentElement.getAttribute("data-theme") === "light";
+      const next = isLight ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", next);
+      themeBtn.setAttribute("aria-pressed", String(next === "light"));
+      themeBtn.textContent = next === "light" ? "☾ Dark" : "☀ Light";
+    });
+
+    // '/' keyboard shortcut for global search
+    const searchInput = document.getElementById("global-search");
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "/" && document.activeElement !== searchInput && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) {
+        e.preventDefault();
+        searchInput.focus();
+      }
+    });
+
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      const q = searchInput.value.trim().toLowerCase();
+      if (!q) return;
+      const routes = [
+        { keys: ["overview", "home", "kpi"], view: "overview" },
+        { keys: ["problem", "gap", "rq", "question"], view: "problem" },
+        { keys: ["method", "feature", "policy", "column", "pipeline"], view: "methodology" },
+        { keys: ["eda", "device", "protocol", "histogram", "payload"], view: "eda" },
+        { keys: ["result", "roc", "f1", "accuracy", "split", "cv", "temporal", "confusion"], view: "results" },
+        { keys: ["audit", "verify", "check", "pass", "warn"], view: "audit" },
+        { keys: ["ablation", "port", "bucket"], view: "ablation" },
+        { keys: ["finding", "limit", "checklist", "transparency"], view: "findings" },
+        { keys: ["ref", "bib", "paper", "author"], view: "references" },
+      ];
+      const match = routes.find((r) => r.keys.some((k) => q.includes(k)));
+      if (match) setView(match.view);
+    });
+
+    // CSV upload
+    const fileInput = document.getElementById("csv-file-input");
+    document.getElementById("upload-csv-btn").addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", async () => {
+      if (!fileInput.files.length) return;
+      const fd = new FormData();
+      fd.append("file", fileInput.files[0]);
+      const res = await fetch("/api/upload", { method: "POST", body: fd });
+      if (!res.ok) {
+        const err = await res.json();
+        alert(err.detail || "Upload failed");
+        return;
+      }
+      state.boot = await res.json();
+      state.edaData = null;
+      renderSidebarHealth();
+      renderCurrentView();
+      openInspector("provenance", "PROVENANCE GATE", null);
+    });
+
+    document.getElementById("reset-csv-btn").addEventListener("click", async () => {
+      const res = await fetch("/api/reset-dataset", { method: "POST" });
+      state.boot = await res.json();
+      state.edaData = null;
+      renderSidebarHealth();
+      renderCurrentView();
+      openInspector("provenance", "PROVENANCE GATE", null);
+    });
+  }
+
+  async function init() {
+    setupGlobalChrome();
+    const res = await fetch("/api/bootstrap");
+    state.boot = await res.json();
+    renderSidebarHealth();
+    renderCurrentView();
+    openInspector("provenance", "PROVENANCE GATE", null);
+  }
+
+  init();
+})();

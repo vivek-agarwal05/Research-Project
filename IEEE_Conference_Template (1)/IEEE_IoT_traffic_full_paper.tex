@@ -1,0 +1,334 @@
+
+\documentclass[conference]{IEEEtran}
+
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{array}
+\usepackage{multirow}
+
+\begin{document}
+
+\title{Baseline Machine-Learning Evaluation of Labelled Smart-Home IoT Traffic}
+
+\author{
+
+\IEEEauthorblockN{1\textsuperscript{st} Charu Matta}
+\IEEEauthorblockA{
+\textit{Department of Computer Science and Engineering}\\
+\textit{Cyber Security and Forensics}\\
+University of Petroleum and Energy Studies\\
+Dehradun, India
+}
+
+\and
+
+\IEEEauthorblockN{2\textsuperscript{nd} Vivek Agarwal}
+\IEEEauthorblockA{
+\textit{Department of Computer Science and Engineering}\\
+\textit{Cyber Security and Forensics}\\
+University of Petroleum and Energy Studies\\
+Dehradun, India
+}
+
+\and
+
+\IEEEauthorblockN{3\textsuperscript{rd} Ayush Sandhu}
+\IEEEauthorblockA{
+\textit{Department of Computer Science and Engineering}\\
+\textit{Cyber Security and Forensics}\\
+University of Petroleum and Energy Studies\\
+Dehradun, India
+}
+
+\and
+
+\IEEEauthorblockN{4\textsuperscript{th} Suraj Pundhir}
+\IEEEauthorblockA{
+\textit{Department of Computer Science and Engineering}\\
+\textit{Cyber Security and Forensics}\\
+University of Petroleum and Energy Studies\\
+Dehradun, India
+}
+
+\and
+
+\IEEEauthorblockN{5\textsuperscript{th} Arindham}
+\IEEEauthorblockA{
+\textit{Department of Computer Science and Engineering}\\
+\textit{Cyber Security and Forensics}\\
+University of Petroleum and Energy Studies\\
+Dehradun, India
+}
+}
+\maketitle
+\begin{abstract}
+Smart-home Internet of Things (IoT) devices produce heterogeneous network traffic that may be analysed to study traffic classification and security-monitoring tasks. This paper presents a reproducible baseline evaluation using a supplied dataset of 10,000 records and 12 columns. Exploratory analysis finds a nearly balanced binary label distribution, equal record counts across ten device categories, a near-even TCP/UDP split, and 2,017 missing entries in the Flags field. Five supervised classifiers are evaluated using an 80/20 stratified train-test split and a preprocessing pipeline that excludes timestamp and IP-address identifiers, imputes missing categorical values, encodes categories, and scales numeric fields. Baseline performance is close to chance across the tested models, with the Random Forest obtaining the highest observed accuracy of 0.5045 and F1-score of 0.4617. These results do not establish effective anomaly detection. Label semantics and dataset provenance remain to be verified, and the modest performance motivates further investigation of feature validity, label quality, and generalization.
+\end{abstract}
+\begin{IEEEkeywords}
+Internet of Things, smart-home, traffic classification, machine learning, exploratory analysis, cybersecurity.
+\end{IEEEkeywords}
+\section{Introduction}
+The adoption of connected devices in homes has created network environments containing appliances, sensors, cameras, lighting, speakers, locks, and other systems. These devices communicate using varied protocols and traffic patterns, and their network behaviour may be useful for monitoring and research. Machine-learning-based traffic classification is one approach to examining labelled network records, but the validity of a resulting model depends on the dataset, target definition, input features, and evaluation protocol.
+
+A central risk in data-driven security research is over-interpreting a classifier's performance. Dataset labels may represent a synthetic or predefined category rather than confirmed malicious activity. Identifiers, timestamps, or record-generation artefacts can also leak information. Consequently, evaluation should be designed to reduce leakage and should describe results in terms of the dataset-defined target unless label documentation confirms a security interpretation.
+
+This paper provides an exploratory audit and a baseline model comparison for the supplied smart-home IoT traffic CSV. It examines class distribution, device and protocol composition, missingness, and numeric feature ranges, then evaluates five conventional supervised models. The work is presented as an initial benchmark, not as a deployed intrusion-detection system.
+
+The contributions are: (1) a descriptive audit of the supplied dataset; (2) a preprocessing and evaluation workflow that excludes direct IP identifiers and timestamp fields; (3) a baseline comparison across five classifiers using multiple metrics; and (4) a discussion of limitations and next steps required before security-oriented conclusions can be drawn.
+
+\section{Background and Related Work}
+\subsection{IoT Network Monitoring}
+Internet-connected home devices operate in environments where device capabilities, communication frequency, and network roles vary considerably. A household network may contain low-power sensors, interactive appliances, cameras, hubs, and user-facing devices. Monitoring such traffic can support inventory, troubleshooting, and security-oriented analysis. However, network observations are not direct measurements of device intent: packet sizes, ports, protocol names, and categorical activity descriptions are indirect signals that must be interpreted in context.
+
+A network-monitoring pipeline typically begins with traffic collection or flow construction, followed by feature extraction, data preparation, model training, and evaluation. The present dataset appears as tabular records rather than raw packet captures. Consequently, the study operates on the fields supplied in the CSV and does not reconstruct packets, flows, or sessions. This distinction is important because results from tabular classification should not be generalized to packet-level monitoring without additional evidence.
+
+\subsection{Supervised Traffic Classification}
+Supervised learning is commonly formulated as learning a mapping from observed features to a predefined target. The quality of such a mapping depends on whether the training examples represent the intended task and whether the target labels are reliable. Algorithms may learn correlations that are useful within a dataset but unstable when the environment changes. For this reason, model performance should be interpreted jointly with the data collection process, feature design, and evaluation split.
+
+The algorithms used in this study represent several conventional model families. Logistic Regression provides a linear decision boundary and is a useful simple reference. Decision Trees can model non-linear interactions but may be sensitive to small changes in training data. Random Forest and Extra Trees combine multiple tree estimators and can reduce variance relative to a single tree. Support Vector Machines with a radial basis function kernel can model non-linear decision boundaries through kernel similarity. The comparison is intended as a baseline exercise rather than an exhaustive search over model architectures or hyperparameters.
+
+\subsection{Dataset Quality and Leakage}
+Dataset quality issues can affect results independently of algorithm choice. Missing fields may carry information about collection or processing rather than about the target itself. Categorical values may encode source-specific conventions. Identifiers such as IP addresses can correlate with labels because of how records were generated or split, and time fields can reveal ordering or capture conditions. A random record split may also distribute related observations between the training and testing partitions, resulting in an optimistic estimate of generalization.
+
+This paper uses a cautious feature policy: timestamp and address identifiers are excluded from the main models, and categorical missingness is handled inside the pipeline. The policy does not eliminate every possible leakage source. Ports, device categories, and activity strings may still reflect collection or label-generation conventions. Later experiments should evaluate these fields with feature ablation and entity-aware partitions.
+
+\subsection{Research Positioning}
+The study is positioned as a reproducible baseline audit of one supplied dataset. It does not claim to introduce a new algorithm, establish a new attack taxonomy, or demonstrate an operational intrusion detection system. Its value is in reporting dataset properties and showing the performance obtained under explicitly described, conservative preprocessing and evaluation choices. A weak baseline is also informative: it identifies the need to validate label semantics and feature relevance before pursuing more complex models.
+\section{Problem Formulation}
+Let a record be represented by feature vector $\mathbf{x}_i$ and a binary dataset label $y_i\in\{0,1\}$. The classification task is to learn a function
+\begin{equation}
+ f(\mathbf{x}_i)\rightarrow\hat{y}_i,
+\end{equation}
+where $\hat{y}_i$ is the model prediction. The semantic meaning of the two classes is not assumed here: the label is treated as a dataset-defined binary target. Calling the positive class anomalous, malicious, or benign requires confirmation from the dataset documentation.
+\section{Dataset}
+The supplied CSV contains 10,000 rows and 12 columns: Timestamp, Device\_Type, Src\_IP, Dst\_IP, Src\_Port, Dst\_Port, Protocol, Packet\_Size, Flags, Payload, Activity, and Label. The data contain ten device categories, TCP and UDP protocol categories, and activity strings. The source release, licence, collection environment, and label-generation process were not available in the inspected CSV and should be added from the dataset provider before publication.
+\begin{table}[htbp]
+\caption{Dataset Summary}\label{tab:dataset}\centering\begin{tabular}{lr}\toprule
+Records & 10,000\\ Columns & 12\\ Device categories & 10\\ Protocols & 2\\ Label classes & 2\\ Fully duplicated rows & 0\\ Unique timestamps & 9,998\\\bottomrule\end{tabular}\end{table}
+\subsection{Feature Types}
+Timestamp is a timestamp string; Device\_Type, Protocol, Flags and Activity are categorical fields; Src\_IP and Dst\_IP are address identifiers; Src\_Port and Dst\_Port are integer port fields; Packet\_Size and Payload are numeric; and Label is the target. The CSV does not itself establish the measurement units of Payload or the meaning of Flags when missing.
+
+\subsection{Research Questions}
+The analysis is guided by three practical research questions. RQ1 asks whether the supplied dataset has descriptive properties that should be considered before modelling, including label balance, device composition, protocol composition, missingness, and duplicated records. RQ2 asks how several conventional classifiers perform on the dataset-defined binary label under a fixed stratified holdout and cross-validation. RQ3 asks whether the baseline results are materially different when the evaluation partition is created chronologically rather than by random stratification. These questions are deliberately limited to the supplied tabular data and do not assume the target represents a verified security event.
+
+\subsection{Scope and Assumptions}
+The CSV is treated as the authoritative input for the experiments reported here. No additional traffic capture, packet reconstruction, external label enrichment, or device identification is performed. The class label is interpreted only as a binary field with values 0 and 1. The modelling objective is therefore a dataset-defined classification task. The study assumes that rows are independent enough for the stratified record-level experiment to serve as a baseline; this assumption is not guaranteed and is discussed as a limitation. The temporal experiment is included as a partial sensitivity check, not as a substitute for household- or device-level testing.
+\section{Exploratory Data Analysis}
+\subsection{Label Distribution}
+Class 0 comprises 5,113 records (51.13\%) and class 1 comprises 4,887 records (48.87\%). The absolute difference is 226 records. The dataset is therefore near-balanced by the supplied label, though this does not establish label quality or semantic validity.
+\begin{table}[htbp]\caption{Label Distribution}\label{tab:labels}\centering\begin{tabular}{lrr}\toprule Label & Count & Percent\\\midrule
+0 & 5113 & 51.13\% \\
+1 & 4887 & 48.87\% \\
+\midrule Total & 10,000 & 100.00\\\bottomrule\end{tabular}\end{table}
+\begin{figure}[htbp]\centering\includegraphics[width=\linewidth]{label_distribution.png}\caption{Distribution of the dataset-defined binary label.}\label{fig:labels}\end{figure}
+\subsection{Device Distribution}
+Each device category contributes 1,000 records (10\% of the data). The label counts differ by category, as summarized in Table~\ref{tab:devices}. These differences are descriptive and are not evidence that any device category is inherently riskier.
+\begin{table}[htbp]\caption{Label Counts by Device Category}\label{tab:devices}\centering\small\begin{tabular}{lrr}\toprule Device & Label 0 & Label 1\\\midrule
+Smart Alarm System & 490 & 510 \\
+Smart Camera & 545 & 455 \\
+Smart Doorbell & 508 & 492 \\
+Smart Fridge & 512 & 488 \\
+Smart LED Light & 516 & 484 \\
+Smart Lock & 496 & 504 \\
+Smart Plug & 523 & 477 \\
+Smart Speaker & 520 & 480 \\
+Smart TV & 499 & 501 \\
+Smart Thermostat & 504 & 496 \\
+\bottomrule\end{tabular}\end{table}
+\begin{figure}[htbp]\centering\includegraphics[width=\linewidth]{device_label_counts.png}\caption{Label counts across device categories.}\label{fig:devices}\end{figure}
+\subsection{Protocol Distribution}
+TCP accounts for 5,032 records (50.32\%) and UDP accounts for 4,968 (49.68\%). The class counts for each protocol are provided in Table~\ref{tab:protocol}.
+\begin{table}[htbp]\caption{Protocol and Label Counts}\label{tab:protocol}\centering\begin{tabular}{lrrr}\toprule Protocol & Label 0 & Label 1 & Total\\\midrule
+TCP & 2539 & 2493 & 5032 \\
+UDP & 2574 & 2394 & 4968 \\
+\bottomrule\end{tabular}\end{table}
+\begin{figure}[htbp]\centering\includegraphics[width=\linewidth]{protocol_label_counts.png}\caption{Label counts by protocol.}\label{fig:protocol}\end{figure}
+\subsection{Missing Values and Duplicates}
+Flags contains 2,017 missing entries (20.17\% of rows); the other columns have no missing entries. No fully duplicated rows were found. There are 9,998 unique timestamps, so two timestamp values repeat. Timestamp repetitions do not imply duplicate records. The missing Flags values are treated as missing data and imputed within the model pipeline; no meaning is assigned to the missing state.
+\begin{table}[htbp]\caption{Missing-Value Audit}\label{tab:missing}\centering\begin{tabular}{lr}\toprule Field & Missing\\\midrule Flags & 2,017\\ All other fields & 0\\\midrule Total & 2,017\\\bottomrule\end{tabular}\end{table}
+\subsection{Numeric Features}
+The observed Packet\_Size values range from 40 to 1,500, with mean 767.78 and median 770. Payload ranges from 0 to 1,400, with mean 702.86 and median 707.50. Src\_Port and Dst\_Port range across broad port values. These descriptive ranges do not by themselves identify malicious activity.
+\begin{table}[htbp]\caption{Numeric Feature Summary}\label{tab:numeric}\centering\small\begin{tabular}{lrrrr}\toprule Feature & Mean & Median & Min & Max\\\midrule Src\_Port & 33569.92 & 33673.00 & 1005 & 65488\\ Dst\_Port & 33085.37 & 32871.50 & 1005 & 65530\\ Packet\_Size & 767.78 & 770.00 & 40 & 1500\\ Payload & 702.86 & 707.50 & 0 & 1400\\\bottomrule\end{tabular}\end{table}
+
+\subsection{Dataset Inspection Procedure}
+The dataset audit was conducted before model fitting. The inspection considered row and column counts, field types, missingness, duplicate rows, unique timestamp values, and the distribution of the target across device and protocol categories. Descriptive summaries were used to characterize numeric fields, while frequency counts were used for categorical fields. The purpose of this stage was to identify data issues and guide preprocessing rather than to select features based on test-set performance.
+
+\subsection{Implications of Balanced Labels}
+The near-balanced label distribution reduces the extent to which a majority-class prediction would appear successful solely because of class prevalence. Nevertheless, balance is not a guarantee of useful signal. A classifier can achieve accuracy near 50\% on a balanced binary dataset when predictors are weakly associated with the target, labels are noisy, or the retained predictors do not represent the distinction being encoded. Accuracy, therefore, is interpreted alongside precision, recall, F1, ROC-AUC, and average precision.
+
+\subsection{Device-Level Observations}
+The data contain exactly 1,000 records for each of the ten device categories. Label proportions vary modestly by device: for example, the Smart Camera category contains 545 label-0 and 455 label-1 records, while Smart Alarm System contains 490 and 510 respectively. These differences should not be interpreted as device security rankings. They may reflect the sampling design, data generation, or label distribution within the source. No hypothesis test or causal analysis was conducted to establish whether the observed differences are statistically or operationally meaningful.
+
+\subsection{Protocol-Level Observations}
+TCP and UDP appear in approximately equal proportions. TCP has 2,539 records with label 0 and 2,493 with label 1; UDP has 2,574 with label 0 and 2,394 with label 1. The relatively similar counts indicate that protocol alone, in these aggregate counts, does not visibly separate the two labels. This is a descriptive observation only; the models combine protocol with other retained features, and no isolated protocol-only model was reported.
+
+\subsection{Missingness in Flags}
+The Flags field has 2,017 missing entries. The missingness proportion is substantial and should be documented in any reuse of the dataset. Missing values may arise from collection, parsing, representation, or a source-specific definition of the field; the CSV does not establish the cause. The modelling pipeline treats the field as categorical and imputes its missing entries using a strategy fitted within the training process. A future study could compare explicit missingness indicators, alternative imputation strategies, and feature exclusion, but those comparisons are not included in the present results.
+
+\subsection{Numeric Range and Representation}
+Packet\_Size spans values from 40 to 1,500 and Payload from 0 to 1,400 in the supplied records. The meaning and units of Payload are not documented in the inspected file. Src\_Port and Dst\_Port are numeric but conventionally represent categorical or ordinal-like identifiers rather than continuous measurements. Treating port values as numeric imposes a distance interpretation that may not be appropriate. This decision was retained for the baseline pipeline for simplicity and reproducibility, but port encoding should be investigated in a subsequent feature-ablation experiment.
+\section{Methodology}
+\subsection{Feature Selection and Leakage Controls}
+The experiments use Device\_Type, Src\_Port, Dst\_Port, Protocol, Packet\_Size, Flags, Payload, and Activity as input fields. Timestamp, Src\_IP, and Dst\_IP are excluded. Timestamp was excluded to avoid directly modelling time-specific record patterns; IP addresses were excluded because identifiers may encode record-generation or network-specific artefacts and are not expected to generalize reliably. This is a conservative baseline, not a definitive feature-selection procedure. Ports are retained as numeric features for this initial experiment; their representation and generalization should be examined in future work.
+\subsection{Train-Test Partition}
+The primary dataset is divided into training and test partitions using an 80/20 split, with stratification by label and random state 42. The test set contains 2,000 records. In addition, five-fold stratified cross-validation (shuffle enabled, random state 42) is performed on the full dataset to examine variation across folds. A separate chronological evaluation sorts records by timestamp and uses the first 80\% of rows for training and the latest 20\% for testing. The chronological test contains 2,000 records spanning the later portion of the supplied timestamps. These evaluations are record-level; neither establishes generalization to entirely unseen devices or households.
+\subsection{Preprocessing Pipeline}
+Categorical fields Device\_Type, Protocol, Flags, and Activity are imputed using the most frequent training value and encoded using one-hot encoding with unknown categories ignored. Numeric fields Src\_Port, Dst\_Port, Packet\_Size, and Payload are imputed using the training median and standardized. The transformations are fitted within the training pipeline and applied to the test set without fitting on test data. This avoids preprocessing leakage across the partition.
+\subsection{Classifiers}
+Five classifiers are compared: Logistic Regression, Decision Tree, Random Forest, Extra Trees, and Support Vector Machine with an RBF kernel. Logistic Regression and RBF SVM use the scaled numerical inputs and one-hot encoded categorical inputs. The tree-based models are also evaluated through the same preprocessing pipeline. Random Forest and Extra Trees use 50 estimators in the cross-validation evaluation and 100 estimators in the chronological holdout, with fixed random state 42; Decision Tree uses fixed random state 42; Logistic Regression uses a maximum of 1,000 iterations; and the SVM uses probability estimation to compute ranking metrics. These are baseline settings, not tuned hyperparameters.
+\subsection{Evaluation Metrics}
+Accuracy, precision, recall, F1-score, ROC-AUC and average precision (PR-AUC) are reported. Accuracy measures the proportion of correct predictions; precision and recall characterize the positive class; F1 is their harmonic mean; ROC-AUC measures ranking across thresholds; and average precision summarizes the precision-recall curve. The positive class is class 1 as encoded in the CSV, without assuming it denotes attack traffic.
+\begin{equation}\mathrm{Precision}=\frac{TP}{TP+FP},\quad \mathrm{Recall}=\frac{TP}{TP+FN}\end{equation}
+\begin{equation}\mathrm{F1}=2\frac{\mathrm{Precision}\cdot\mathrm{Recall}}{\mathrm{Precision}+\mathrm{Recall}}.\end{equation}
+
+\subsection{Preprocessing Pipeline}
+Preprocessing is performed as part of the model pipeline so that data transformations are fitted on training partitions rather than using the complete dataset. Numeric columns are imputed using training-partition statistics and scaled for estimators that are sensitive to feature magnitude. Categorical fields are imputed and encoded using transformations learned from the training data. This design reduces the risk of preprocessing leakage during cross-validation and holdout evaluation. The exact fitted transformation is not shared between train and test records; the pipeline is re-fitted for each fold where cross-validation is used.
+
+\subsection{Model Configuration and Baseline Intent}
+The model set was selected to provide a simple comparison between linear, tree-based, ensemble, and kernel approaches. The purpose was to obtain initial performance estimates with common machine-learning techniques, not to tune each model to its theoretical optimum. Hyperparameter optimization was not conducted, and the resulting scores should not be interpreted as the best achievable performance for each model. Any future tuning should be performed using training data or nested cross-validation and should not use the final test partition to select configurations.
+
+\subsection{Evaluation Design}
+Three evaluation views are reported. The first is a stratified 80/20 train-test partition, used for the main baseline comparison. The second is five-fold stratified cross-validation, which provides a summary of performance variation across five folds while maintaining class proportions approximately within each fold. The third is a chronological holdout, which sorts records by timestamp and uses earlier records for training and later records for testing. Each view answers a different question and has distinct limitations. The random split estimates performance under record-level sampling assumptions; cross-validation provides a less split-specific estimate within the same dataset; and chronological holdout assesses a limited form of temporal separation.
+
+\subsection{Metric Definitions}
+Let $TP$, $TN$, $FP$, and $FN$ denote true positives, true negatives, false positives, and false negatives for class 1. Accuracy is defined as
+\begin{equation}
+\mathrm{Accuracy}=\frac{TP+TN}{TP+TN+FP+FN}.
+\end{equation}
+Precision and recall are defined in terms of the positive class as encoded in the dataset:
+\begin{equation}
+\mathrm{Precision}=\frac{TP}{TP+FP},\qquad
+\mathrm{Recall}=\frac{TP}{TP+FN}.
+\end{equation}
+The F1-score is the harmonic mean of precision and recall:
+\begin{equation}
+\mathrm{F1}=\frac{2\mathrm{Precision}\,\mathrm{Recall}}{\mathrm{Precision}+\mathrm{Recall}}.
+\end{equation}
+ROC-AUC summarizes the ranking ability across possible decision thresholds, while average precision summarizes the precision-recall curve. The metrics are calculated for the dataset-defined class 1. Since the semantic meaning of this class is unverified, these metrics are not presented as attack-detection rates.
+
+\subsection{Reproducibility Considerations}
+Reproducibility requires recording the data file, split strategy, random seeds, preprocessing operations, estimator configurations, software versions, and the metric calculation method. The package accompanying this manuscript includes result tables and supporting figures. The CSV source should be preserved without undocumented manual edits. If the dataset is modified, the experiments and tables should be regenerated from the updated file rather than editing reported values by hand.
+\section{Experimental Results}
+\subsection{Baseline Comparison}
+Table~\ref{tab:results} reports results from the original fixed holdout experiment. All models achieve accuracy close to 0.50 and ROC-AUC values close to 0.50. Random Forest has the highest accuracy (0.5045), while Decision Tree has the highest F1-score (0.4915). These single-split rankings are provisional.
+\begin{table*}[htbp]\caption{Baseline Classification Results on the Held-Out Test Set}\label{tab:results}\centering\small\begin{tabular}{lrrrrrr}\toprule Model & Accuracy & Precision & Recall & F1 & ROC-AUC & PR-AUC\\\midrule
+Logistic Regression & 0.4935 & 0.4749 & 0.3490 & 0.4024 & 0.4913 & 0.4810 \\
+Decision Tree & 0.4930 & 0.4818 & 0.5015 & 0.4915 & 0.4932 & 0.4851 \\
+Random Forest & 0.5045 & 0.4919 & 0.4350 & 0.4617 & 0.5015 & 0.4950 \\
+Extra Trees & 0.4875 & 0.4741 & 0.4504 & 0.4619 & 0.4892 & 0.4888 \\
+RBF SVM & 0.4965 & 0.4820 & 0.4104 & 0.4433 & 0.4935 & 0.4823 \\
+\bottomrule\end{tabular}\end{table*}
+\begin{figure}[htbp]\centering\includegraphics[width=\linewidth]{model_f1_comparison.png}\caption{F1-score comparison for the five baseline classifiers.}\label{fig:f1}\end{figure}
+\subsection{Five-Fold Stratified Cross-Validation}
+Five-fold stratified cross-validation was also performed using the same input features and preprocessing pipeline. Table~\ref{tab:cv} summarizes the fold-mean scores and standard deviations. Mean accuracy remains near 0.50 across classifiers, and the fold variation is modest for the ensemble models. These results do not indicate strong discriminative performance.
+\begin{table*}[htbp]\caption{Five-Fold Stratified Cross-Validation Results (Mean $\pm$ Standard Deviation)}\label{tab:cv}\centering\small\begin{tabular}{lrrrrrr}\toprule Model & Accuracy & Precision & Recall & F1 & ROC-AUC & PR-AUC\\\midrule
+Logistic Regression & 0.5041 $\pm$ 0.0102 & 0.4904 $\pm$ 0.0133 & 0.3421 $\pm$ 0.0263 & 0.4023 $\pm$ 0.0147 & 0.5038 $\pm$ 0.0165 & 0.4915 $\pm$ 0.0152\\
+Decision Tree & 0.4955 $\pm$ 0.0110 & 0.4836 $\pm$ 0.0113 & 0.4823 $\pm$ 0.0197 & 0.4829 $\pm$ 0.0155 & 0.4952 $\pm$ 0.0112 & 0.4864 $\pm$ 0.0054\\
+Random Forest & 0.5085 $\pm$ 0.0029 & 0.4967 $\pm$ 0.0031 & 0.4404 $\pm$ 0.0095 & 0.4668 $\pm$ 0.0067 & 0.5052 $\pm$ 0.0015 & 0.4956 $\pm$ 0.0047\\
+Extra Trees & 0.5038 $\pm$ 0.0051 & 0.4916 $\pm$ 0.0057 & 0.4516 $\pm$ 0.0107 & 0.4707 $\pm$ 0.0078 & 0.5012 $\pm$ 0.0074 & 0.4931 $\pm$ 0.0047\\
+RBF SVM & 0.5028 $\pm$ 0.0097 & 0.4893 $\pm$ 0.0120 & 0.3968 $\pm$ 0.0204 & 0.4380 $\pm$ 0.0156 & 0.5003 $\pm$ 0.0135 & 0.4883 $\pm$ 0.0112\\
+\bottomrule\end{tabular}\end{table*}
+\subsection{Chronological Holdout}
+A time-ordered holdout was used as a supplementary test: the earliest 80\% of timestamp-sorted records were used for training and the latest 20\% for testing. The training period ends at 2024-05-27 19:17:40 and the test partition follows that timestamp. Table~\ref{tab:time} summarizes the results. The metrics remain near chance, suggesting that performance does not improve materially under this time-ordered partition. Because the dataset covers a short time span and the source is unverified, this should not be interpreted as a realistic deployment simulation.
+\begin{table*}[htbp]\caption{Chronological Holdout Results}\label{tab:time}\centering\small\begin{tabular}{lrrrrrr}\toprule Model & Accuracy & Precision & Recall & F1 & ROC-AUC & PR-AUC\\\midrule
+Logistic Regression & 0.5070 & 0.5307 & 0.2549 & 0.3444 & 0.5094 & 0.5112\\
+Decision Tree & 0.4895 & 0.4974 & 0.4744 & 0.4856 & 0.4897 & 0.5030\\
+Random Forest & 0.5080 & 0.5197 & 0.4154 & 0.4617 & 0.5084 & 0.5141\\
+Extra Trees & 0.5060 & 0.5160 & 0.4449 & 0.4778 & 0.5051 & 0.5207\\
+\bottomrule\end{tabular}\end{table*}
+\subsection{Random Forest Confusion Matrix}
+The Random Forest confusion matrix on the test set is shown in Fig.~\ref{fig:cm}. The model correctly predicts 584 label-0 instances and 425 label-1 instances, while misclassifying 439 label-0 records as label 1 and 552 label-1 records as label 0. The observed errors are substantial and the model should not be considered a reliable operational detector.
+\begin{figure}[htbp]\centering\includegraphics[width=\linewidth]{rf_confusion_matrix.png}\caption{Random Forest confusion matrix (actual rows, predicted columns).}\label{fig:cm}\end{figure}
+\subsection{Interpretation}
+The measured scores are close to a chance-level benchmark for this binary task. This finding does not prove that the dataset is intrinsically unlearnable; it may reflect the feature set, label noise, dataset construction, model settings, or absence of meaningful patterns in the retained inputs. The five-fold stratified cross-validation and chronological holdout results added to this study also remain near chance. A controlled feature-ablation study and documented label semantics are still needed before stronger conclusions can be drawn. The small differences between models are not evidence that Random Forest or any other classifier is superior in general.
+
+\subsection{Comparison Across Evaluation Strategies}
+The results across the three evaluation strategies are consistent in their broad interpretation: the tested models do not achieve strong separation between the two dataset-defined classes. Random Forest has the highest fixed-holdout accuracy among the five models, but its score is only slightly above 50\%. The cross-validation mean accuracy for Random Forest is similarly close to 50\%, and the chronological holdout does not show a substantial improvement. These patterns suggest that the current feature representation and target definition do not provide strong predictive signal for these baseline models under the reported procedures.
+
+\subsection{Why Accuracy Alone Is Insufficient}
+For a balanced binary dataset, accuracy near 50\% is a useful warning sign but not a complete description. Precision and recall can differ depending on the model's decision threshold and the distribution of predicted positives. The Decision Tree has a higher F1-score than Random Forest in the original holdout despite lower accuracy, reflecting a different balance between precision and recall. ROC-AUC and average precision remain close to 0.5, which reinforces the limited ranking signal observed in the baseline. No threshold optimization was performed, and the test data were not used to tune decision thresholds.
+
+\subsection{Error Analysis}
+The Random Forest confusion matrix shows errors in both directions. The model predicts label 1 for some records that are labelled 0 and predicts label 0 for some records that are labelled 1. The error counts are similar in scale to the correct predictions, and the resulting confusion matrix does not support a reliable operational interpretation. Because the target meaning is unknown, the errors cannot be described as false alarms or missed attacks; they are false positives and false negatives relative to the encoded class 1.
+
+\subsection{Model Differences and Statistical Caution}
+The numerical differences among model scores are small. This paper does not perform formal statistical tests of model differences, and a difference of a few tenths of a percentage point should not be treated as evidence of a stable advantage. A more rigorous comparison would use repeated outer splits or paired evaluation, report uncertainty intervals, and predefine the metric of primary interest. Model selection should also be separated from final evaluation to avoid optimistic reporting.
+
+\section{Considerations for Security-Oriented Interpretation}
+\subsection{Classification Versus Detection}
+The distinction between generic classification and security detection is central to interpreting this experiment. A binary classifier learns associations between the observed feature vectors and the labels supplied during training. A detection system, by contrast, is expected to identify events that correspond to a defined operational or security condition. The latter requires a target definition, evidence that the labels reflect the condition of interest, and a test design that approximates the deployment environment. In this dataset, the target semantics have not been established, and the results therefore support only a classification statement.
+
+\subsection{Generalization Across Environments}
+IoT environments are heterogeneous. The same device type may behave differently across manufacturers, firmware versions, network configurations, user routines, and cloud services. A dataset sampled from one environment may not capture these variations. Randomly splitting individual records may place highly similar records in both training and test partitions, which can make the evaluation less demanding than testing on a new environment. The present chronological holdout provides one additional perspective but does not establish environment-level generalization because the CSV does not identify households, sessions, or independent capture sources.
+
+\subsection{Operational Metrics and Thresholds}
+The choice of metric depends on the intended use. If the positive class were confirmed to represent a security event, a false negative could correspond to an event that is not flagged, while a false positive could trigger unnecessary investigation. In such a setting, the relative costs, alert volume, and available response capacity would need to inform the decision threshold. This study does not assume a security meaning for class 1 and does not optimize thresholds. The reported metrics are conventional classification summaries and should not be interpreted as operational detection performance.
+
+\subsection{Reproducible Experiment Reporting}
+A reproducible report should make it possible for another researcher to identify the input data, reproduce the split, reconstruct the transformations, and calculate the same metrics. The present manuscript reports the split designs, baseline models, metrics, and observed values. To strengthen reproducibility further, the authors should archive the final experiment scripts, dependency versions, dataset checksum, and exact source link. If a dataset update or corrected label mapping is obtained, the results should be recomputed and versioned rather than retroactively substituted without explanation.
+\section{Discussion}
+The descriptive audit shows balanced labels and device categories, but the baseline results are weak. Balanced class counts alone do not guarantee a learnable task. In particular, label balance can coexist with noisy labels, weak features, or a target that is unrelated to the available predictors. The near-chance scores indicate that claims about effective anomaly detection would be premature.
+
+Excluding IP addresses and timestamps reduces the risk of exploiting identifiers or temporal artefacts, but it may also remove information that could be meaningful in a properly designed deployment. A future study should compare feature sets with explicit leakage rationale, including port treatment, temporal aggregation, and IP-independent behavioural features. Any inclusion of identifiers should be assessed using split strategies that prevent the same entities or generated patterns from appearing in both training and test data.
+
+The dataset should be documented with its source, license, collection process, device definitions, label mapping, and whether records are real, simulated, or synthetic. If label 1 represents a specific event or generated condition rather than an attack, the paper's terminology must reflect that distinction. For security use, false positives and false negatives have different operational costs; a deployment threshold should be chosen using validation data and the intended use case, not the test set.
+
+\subsection{Practical Implications}
+The results should be regarded as an initial audit rather than a recommendation to deploy any classifier. In a practical network-monitoring setting, model predictions would need to be tied to verified events, a clearly defined operational objective, and an acceptable error-cost profile. A system that produces a binary prediction without supporting context may be difficult to use responsibly. It would also need to be assessed under changes in device firmware, household topology, network conditions, and user behaviour.
+
+\subsection{Threats to Validity}
+Several threats affect the validity of the findings. Construct validity is limited because the meaning of the binary label and the field definitions are not documented in the file. Internal validity may be affected by preprocessing decisions, model configuration, and possible relationships between records. External validity is limited by the unknown collection environment and the absence of independent datasets. Temporal validity is limited by the short date range and by the fact that chronological separation does not necessarily separate households, devices, or collection sessions. These limitations are not resolved by the cross-validation scores.
+
+\subsection{Future Experimental Directions}
+Future experiments should prioritize documentation and evaluation design over immediate algorithm expansion. First, the dataset provider and label mapping should be identified and verified. Second, device-grouped or source-grouped evaluation should be attempted if identifiers describing collection entities become available. Third, feature ablation should compare device category, protocol, ports, payload-related features, packet size, activity, and flags under a consistent evaluation design. Fourth, the port fields should be encoded in alternative ways, including categorical encoding. Fifth, missingness in Flags should be examined using imputation, missingness indicators, and field exclusion. Finally, an independently documented dataset should be used to test whether the conclusions transfer beyond the supplied CSV.
+
+\subsection{Data Governance and Documentation}
+Data governance is part of the technical validity of a study. A dataset should be used in accordance with its licence, privacy constraints, and stated collection purpose. Network records can contain information that identifies devices, households, or patterns of activity; even when direct identifiers are removed, combinations of fields may reveal context. The supplied CSV includes IP-address fields, which were excluded from the main modelling input, but their presence in the source means that authors should review the dataset's privacy and redistribution conditions before publishing or sharing the raw records. This paper does not make a privacy assessment of the source dataset, and no claim is made that it is anonymized or safe for unrestricted redistribution.
+
+\subsection{Relevance of a Baseline Audit}
+A baseline audit can help prevent premature claims based on model complexity. If simple models produce near-chance results, increasing the number of estimators or adopting a more complex neural architecture may not address the underlying issue. The limiting factor may instead be label validity, feature quality, sample construction, or the task definition. Establishing these conditions before model development helps direct later work toward data improvements and sound evaluation, rather than selecting algorithms solely to obtain a larger reported score.
+\section{Limitations}
+This study has several limitations. First, the source and semantics of the binary labels have not been verified from provider documentation. Second, the data provenance and whether the records represent real-world, simulated, or synthetic traffic remain undocumented in the inspected file. Third, model settings are baseline choices rather than systematically optimized hyperparameters. Although five-fold stratified cross-validation and a chronological holdout were added, neither evaluation is device- or household-independent. Fourth, the record-level partitions may allow related patterns to appear across training and evaluation partitions and do not establish generalization across households or unseen devices. Fifth, IP addresses and timestamp were excluded, but port numbers remain numeric and may have representation limitations. Sixth, the Flags field is missing for a substantial portion of the records and was imputed with a mode-based pipeline. Finally, no live deployment, traffic capture, or adversarial robustness test was conducted.
+
+\subsection{Dataset Transparency Checklist}
+For future reuse, the dataset should ideally be accompanied by a concise transparency record that includes: (i) the creator and original publication or repository; (ii) the collection date and duration; (iii) the capture environment and network topology; (iv) the devices represented and how their categories were assigned; (v) the definition and assignment process for labels; (vi) the meaning and units of each feature; (vii) any preprocessing applied before release; (viii) the licence and conditions for redistribution; and (ix) known limitations or exclusions. None of these details should be inferred from field names alone. Completing this record would allow the study to be evaluated and replicated more reliably.
+
+\subsection{Potential Feature-Ablation Plan}
+A structured ablation plan could help determine whether individual feature groups contribute useful predictive signal. A first experiment would use numeric packet and payload fields only. A second would add protocol and device category. A third would add activity and flags. A fourth would evaluate ports using categorical rather than numeric encoding. Each experiment should use identical split boundaries and a predeclared metric, and transformations should be fitted only on training partitions. The ablation results would help identify whether performance depends on a particular field or feature group. This plan is proposed future work and is not represented as an experiment already completed.
+
+\subsection{Responsible Reporting}
+Security-related datasets are often used to support claims about detection, resilience, or risk. Such claims require evidence that the target corresponds to a defined security event and that the evaluation reflects the intended deployment context. In the absence of this evidence, reporting the target as a dataset-defined class is more precise than assigning an attack label. The present paper follows that approach and explicitly distinguishes observed results from hypotheses about the dataset.
+\section{Conclusion and Future Work}
+This paper audits and evaluates a supplied smart-home IoT traffic dataset containing 10,000 records. Exploratory analysis identified a near-balanced binary label, equally represented device categories, a near-even protocol distribution, and missing values in the Flags field. Five conventional classifiers were tested using a conservative feature set and a stratified 80/20 split. The scores were close to chance, with Random Forest achieving the highest accuracy in this experiment (0.5045) and Decision Tree the highest F1 (0.4915). The baseline therefore does not demonstrate effective anomaly detection.
+
+Future work should verify the dataset's source and label mapping; repeat the evaluation using longer time spans and device- or household-grouped splits; investigate feature engineering and ablation; compare calibrated and thresholded models; and test against an independently documented IoT traffic dataset. Any security claims should be made only after the labels and evaluation design support them.
+
+\appendix
+\section{Reproduction Checklist}
+The following checklist summarizes the information that should accompany a rerun or an extension of the experiment.
+\begin{itemize}
+\item Preserve the original CSV and record its file checksum and source URL.
+\item Confirm the target-label mapping with the dataset provider before assigning security terminology.
+\item Record the Python version, library versions, and random seeds.
+\item Use the same split boundaries when comparing feature sets or estimators.
+\item Fit imputers, encoders, and scalers using training data only.
+\item Record all model parameters and any tuning procedure.
+\item Report the confusion matrix and metrics for the class treated as positive.
+\item Include uncertainty or variation across repeated evaluation where feasible.
+\item Evaluate generalization using time-, device-, session-, or environment-separated data where identifiers are available.
+\item Keep a record of changes to the dataset, feature definitions, scripts, and manuscript tables.
+\end{itemize}
+This checklist is a proposed reproducibility aid rather than a record that all items have already been completed. Dataset source verification and external generalization experiments remain open tasks.
+\begin{thebibliography}{00}
+\bibitem{dataset} Dataset provider, ``Smart-home IoT traffic dataset,'' source and release details to be completed by the authors. [Online]. Available: \url{https://www.kaggle.com/}. Accessed: [insert access date and exact dataset URL].
+\bibitem{ml} T. Hastie, R. Tibshirani, and J. Friedman, \textit{The Elements of Statistical Learning}, 2nd ed. New York, NY, USA: Springer, 2009.
+\bibitem{scikit} F. Pedregosa \textit{et al.}, ``Scikit-learn: Machine learning in Python,'' \textit{Journal of Machine Learning Research}, vol. 12, pp. 2825--2830, 2011.
+\bibitem{rf} L. Breiman, ``Random forests,'' \textit{Machine Learning}, vol. 45, pp. 5--32, 2001.
+\bibitem{svm} C. Cortes and V. Vapnik, ``Support-vector networks,'' \textit{Machine Learning}, vol. 20, pp. 273--297, 1995.
+\end{thebibliography}
+\end{document}
