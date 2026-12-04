@@ -28,14 +28,14 @@ PAPER_META = {
     "abstract": (
         "Smart-home Internet of Things (IoT) devices produce heterogeneous network traffic that may "
         "be analysed to study traffic classification and security-monitoring tasks. This paper "
-        "presents a reproducible baseline evaluation using a supplied dataset of 10,000 records "
-        "and 12 columns. Exploratory analysis finds a nearly balanced binary label distribution, "
-        "equal record counts across ten device categories, a near-even TCP/UDP split, and 2,017 "
-        "missing entries in the Flags field. Five supervised classifiers are evaluated using an "
-        "80/20 stratified train-test split and a preprocessing pipeline that excludes timestamp and "
-        "IP-address identifiers, imputes missing categorical values, encodes categories, and scales "
-        "numeric fields. Baseline performance is close to chance across the tested models, with the "
-        "Random Forest obtaining the highest observed accuracy of 0.5045 and F1-score of 0.4617."
+        "presents a reproducible baseline audit and evaluation using a supplied dataset of 10,000 "
+        "records and 12 columns. Exploratory and consistency audits find a nearly balanced binary "
+        "label distribution, equal record counts across ten device categories, a near-even TCP/UDP "
+        "split, and 2,017 missing Flags entries, alongside 4,553 rows (45.53%) where Payload > "
+        "Packet_Size (r = -0.00418) and 3,972/4,968 UDP rows (79.95%) carrying TCP flags. "
+        "Statistical independence tests confirm 0/8 predictors reach p < 0.05 (max MI 0.00549), "
+        "explaining why five classifiers across stratified holdout, 5-fold CV, chronological "
+        "holdout, and seven ablations remain near chance (~0.48–0.52 Accuracy and ROC-AUC)."
     ),
 }
 
@@ -43,11 +43,11 @@ PROVENANCE_DIFF = [
     {"line": 1, "kind": "ctx", "text": "Dataset: iot_traffic_data.csv (10,000 rows × 12 cols)"},
     {"line": 2, "kind": "add", "text": "+ Verified: 0 duplicate rows, 9,998 unique timestamps"},
     {"line": 3, "kind": "add", "text": "+ Verified: 10 devices × 1,000 each; 5,113 (0) vs 4,887 (1)"},
-    {"line": 4, "kind": "add", "text": "+ Verified: IP & Timestamp excluded from baseline features"},
-    {"line": 5, "kind": "del", "text": "- [Information Required]: Binary Label (0/1) semantic mapping"},
-    {"line": 6, "kind": "del", "text": "- [Information Required]: Source URL, license & capture setup"},
-    {"line": 7, "kind": "del", "text": "- [Information Required]: Payload units & 20.17% Flags NaN cause"},
-    {"line": 8, "kind": "ctx", "text": "Audit Verdict: Baseline near chance (~0.50); NOT an IDS"},
+    {"line": 4, "kind": "add", "text": "+ Audited: 0/8 features p < 0.05; 7 ablations stay ~0.50"},
+    {"line": 5, "kind": "del", "text": "- Anomaly: 3,972/4,968 UDP rows carry TCP flags; 4,553 Payload > Pkt_Size"},
+    {"line": 6, "kind": "del", "text": "- [Information Required]: Binary Label (0/1) semantic mapping & source URL"},
+    {"line": 7, "kind": "del", "text": "- [Information Required]: Capture setup, Payload units & license"},
+    {"line": 8, "kind": "ctx", "text": "Audit Verdict: Baseline near chance (~0.50); synthetic/independent columns likely"},
 ]
 
 PROBLEM_GAP = {
@@ -103,6 +103,19 @@ PROBLEM_GAP = {
             "answer": (
                 "No material change: chronological holdout scores stay near chance (0.4895–0.5080 "
                 "accuracy; 0.4897–0.5094 ROC-AUC across LR, DT, RF, Extra Trees)."
+            ),
+            "status": "Verified",
+        },
+        {
+            "id": "RQ4",
+            "title": "Statistical Independence & Controlled Ablations",
+            "question": (
+                "Do univariate independence tests or feature/encoding/split ablations reveal "
+                "hidden predictive signal or spurious IP leakage?"
+            ),
+            "answer": (
+                "No: 0/8 features reach p < 0.05 (max MI 0.00549), and all 7 ablations (subsets, "
+                "port buckets, Flags indicator/drop, +IPs, GroupKFold) stay at 0.4948–0.5153 AUC."
             ),
             "status": "Verified",
         },
@@ -238,14 +251,14 @@ FINDINGS_AND_LIMITATIONS = {
         {
             "id": "L-04",
             "dimension": "Port Representation",
-            "status": "Ablation Ready",
-            "detail": "Src_Port and Dst_Port are scaled numerically rather than bucketed/categorical.",
+            "status": "Verified",
+            "detail": "Ablation tested IANA service-port buckets (0.4969 top ROC-AUC vs 0.4948 numeric).",
         },
         {
             "id": "L-05",
             "dimension": "Flags Missingness",
-            "status": "Ablation Ready",
-            "detail": "2,017 missing Flags entries (20.17%) are mode-imputed without an indicator.",
+            "status": "Verified",
+            "detail": "2,017 missing Flags (20.17%) tested with indicator and drop ablations (0.4969–0.5153 AUC).",
         },
         {
             "id": "L-06",
@@ -257,15 +270,15 @@ FINDINGS_AND_LIMITATIONS = {
             "id": "L-07",
             "dimension": "Baseline Hyperparameters",
             "status": "Intentional",
-            "detail": "Untuned baseline settings; no threshold optimization or adversarial testing.",
+            "detail": "Untuned baseline settings; univariate independence (0/8 p < 0.05) shows tuning cannot create missing signal.",
         },
     ],
     "future_ablation_plan": [
-        "1. Numeric packet & payload fields only (Packet_Size, Payload, Ports)",
-        "2. Add Protocol and Device_Type categories",
-        "3. Add Activity and Flags (with explicit missingness indicator comparison)",
-        "4. Encode Src_Port / Dst_Port categorically / by IANA service-port buckets",
-        "5. Evaluate on independently documented external IoT traffic dataset",
+        "1. [Completed] Numeric packet & payload fields only -> 0.5063 top ROC-AUC (DT)",
+        "2. [Completed] Categorical Protocol, Device_Type, Flags, Activity -> 0.4969 top ROC-AUC (LR)",
+        "3. [Completed] IANA service-port buckets + Flags indicator / drop -> 0.4969 / 0.5153 top ROC-AUC",
+        "4. [Completed] Leakage stress test (+ Src_IP, Dst_IP) & Device GroupKFold -> 0.4953 / 0.5047 AUC",
+        "5. [Next] Evaluate the pipeline on UNSW IoT Traffic, Bot-IoT, or CICIoT2023 via CSV column mapper",
     ],
     "transparency_checklist": [
         {"item": "Creator, original publication, or repository URL", "status": "Information Required"},
@@ -288,21 +301,46 @@ REFERENCES = [
     },
     {
         "key": "[2]",
+        "citation": "A. Sivanathan et al., 'Classifying IoT devices in smart environments using network traffic characteristics,' IEEE Trans. Mobile Computing, vol. 18, no. 8, pp. 1745–1759, 2019 (DOI: 10.1109/TMC.2018.2866249).",
+        "type": "IoT Literature",
+    },
+    {
+        "key": "[3]",
+        "citation": "Y. Mirsky et al., 'Kitsune: An ensemble of autoencoders for online network intrusion detection,' NDSS, 2018 (DOI: 10.14722/ndss.2018.23204).",
+        "type": "IoT Literature",
+    },
+    {
+        "key": "[4]",
+        "citation": "N. Koroniotis et al., 'Towards the development of realistic botnet dataset in the IoT: Bot-IoT dataset,' Future Generation Computer Systems, vol. 100, pp. 779–796, 2019 (DOI: 10.1016/j.future.2019.05.041).",
+        "type": "IoT Benchmark",
+    },
+    {
+        "key": "[5]",
+        "citation": "E. C. P. Neto et al., 'CICIoT2023: A real-time dataset and benchmark for large-scale attacks in IoT environment,' Sensors, vol. 23, no. 13, p. 5941, 2023 (DOI: 10.3390/s23135941).",
+        "type": "IoT Benchmark",
+    },
+    {
+        "key": "[6]",
+        "citation": "D. Arp et al., 'Dos and don'ts of machine learning in computer security,' Proc. 31st USENIX Security Symposium, pp. 3971–3988, 2022.",
+        "type": "Security ML",
+    },
+    {
+        "key": "[7]",
         "citation": "T. Hastie, R. Tibshirani, and J. Friedman, The Elements of Statistical Learning, 2nd ed., Springer, 2009.",
         "type": "Methodology",
     },
     {
-        "key": "[3]",
+        "key": "[8]",
         "citation": "F. Pedregosa et al., 'Scikit-learn: Machine learning in Python,' JMLR, vol. 12, pp. 2825–2830, 2011.",
         "type": "Software",
     },
     {
-        "key": "[4]",
+        "key": "[9]",
         "citation": "L. Breiman, 'Random forests,' Machine Learning, vol. 45, pp. 5–32, 2001.",
         "type": "Algorithm",
     },
     {
-        "key": "[5]",
+        "key": "[10]",
         "citation": "C. Cortes and V. Vapnik, 'Support-vector networks,' Machine Learning, vol. 20, pp. 273–297, 1995.",
         "type": "Algorithm",
     },
