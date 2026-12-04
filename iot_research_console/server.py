@@ -15,7 +15,9 @@ from pydantic import BaseModel
 from analysis_engine import (
     FEATURES,
     TARGET_COL,
+    compute_all_split_results,
     compute_confusion_details,
+    compute_dataset_meta,
     compute_eda_payload,
     get_feature_policy_dicts,
     load_default_datasets,
@@ -33,6 +35,7 @@ from research_content import (
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 app = FastAPI(
     title="Smart-Home IoT Traffic Research Console",
@@ -41,17 +44,41 @@ app = FastAPI(
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 _DEFAULT_DF, _DEFAULT_RESULTS = load_default_datasets()
+
+
+def _default_audit_log() -> list[dict[str, str]]:
+    return [
+        {"ts": "INIT", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded default iot_traffic_data.csv ({len(_DEFAULT_DF):,} × {_DEFAULT_DF.shape[1]})"},
+        {"ts": "INIT", "level": "INFO", "source": "results_loader", "msg": "Loaded baseline_model_results.csv, 5fold_cv_results.csv, temporal_holdout_results.csv"},
+        {"ts": "INIT", "level": "WARN", "source": "provenance_gate", "msg": "Label (0/1) semantics & capture provenance unverified [Information Required]"},
+        {"ts": "INIT", "level": "WARN", "source": "physical_audit", "msg": "Detected 4,553 rows where Payload > Packet_Size (45.53%) and 2,017 missing Flags (20.17%)"},
+    ]
+
+
+def _build_custom_provenance_diff(
+    df: pd.DataFrame, eda: dict[str, Any], meta: dict[str, Any]
+) -> list[dict[str, Any]]:
+    n = max(1, len(df))
+    c0, c1 = eda["label_balance"]["label0"], eda["label_balance"]["label1"]
+    flags_na = eda["anomalies"]["flags_missing"]
+    pay_gt = eda["anomalies"]["payload_gt_pkt"]
+    dups = eda["anomalies"]["duplicates"]
+    return [
+        {"line": 1, "kind": "ctx", "text": f"Dataset: {meta['name']} ({len(df):,} rows × {df.shape[1]} cols)"},
+        {"line": 2, "kind": "add", "text": f"+ Audited: {dups:,} duplicate rows; {meta['device_count']} device classes"},
+        {"line": 3, "kind": "add", "text": f"+ Audited: {c0:,} Label (0) vs {c1:,} Label (1)"},
+        {"line": 4, "kind": "add", "text": "+ Enforced: IP & Timestamp excluded from baseline features"},
+        {"line": 5, "kind": "del", "text": f"- Flags missing: {flags_na:,} ({flags_na / n * 100:.2f}%) | Payload > Pkt: {pay_gt:,} ({pay_gt / n * 100:.2f}%)"},
+        {"line": 6, "kind": "del", "text": "- [Information Required]: Confirm label mapping & provenance for uploaded CSV"},
+    ]
+
+
 _ACTIVE_STATE: dict[str, Any] = {
     "df": _DEFAULT_DF,
     "dataset_name": "iot_traffic_data.csv (workspace default)",
     "is_custom": False,
     "results": _DEFAULT_RESULTS,
-    "audit_log": [
-        {"ts": "INIT", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded default iot_traffic_data.csv ({len(_DEFAULT_DF):,} × {_DEFAULT_DF.shape[1]})"},
-        {"ts": "INIT", "level": "INFO", "source": "results_loader", "msg": "Loaded baseline_model_results.csv, 5fold_cv_results.csv, temporal_holdout_results.csv"},
-        {"ts": "INIT", "level": "WARN", "source": "provenance_gate", "msg": "Label (0/1) semantics & capture provenance unverified [Information Required]"},
-        {"ts": "INIT", "level": "WARN", "source": "physical_audit", "msg": "Detected 4,553 rows where Payload > Packet_Size (45.53%) and 2,017 missing Flags (20.17%)"},
-    ],
+    "audit_log": _default_audit_log(),
 }
 
 
@@ -70,24 +97,22 @@ def serve_index() -> FileResponse:
 @app.get("/api/bootstrap")
 def get_bootstrap() -> dict[str, Any]:
     df: pd.DataFrame = _ACTIVE_STATE["df"]
+    is_custom: bool = _ACTIVE_STATE["is_custom"]
     verification = run_verification_checks(df)
     eda = compute_eda_payload(df)
     rf_cm = get_confusion_matrix(model="Random Forest", split="stratified")
+    meta = compute_dataset_meta(df, _ACTIVE_STATE["dataset_name"], is_custom)
+    provenance_diff = _build_custom_provenance_diff(df, eda, meta) if is_custom else PROVENANCE_DIFF
 
     return {
         "paper": PAPER_META,
-        "provenance_diff": PROVENANCE_DIFF,
+        "provenance_diff": provenance_diff,
         "problem_gap": PROBLEM_GAP,
         "methodology": METHODOLOGY_CATALOG,
-        "feature_policy": get_feature_policy_dicts(),
+        "feature_policy": get_feature_policy_dicts(df),
         "findings_limitations": FINDINGS_AND_LIMITATIONS,
         "references": REFERENCES,
-        "dataset_meta": {
-            "name": _ACTIVE_STATE["dataset_name"],
-            "is_custom": _ACTIVE_STATE["is_custom"],
-            "rows": int(len(df)),
-            "cols": int(df.shape[1]),
-        },
+        "dataset_meta": meta,
         "eda": eda,
         "verification": verification,
         "results": _ACTIVE_STATE["results"],
@@ -135,13 +160,17 @@ def get_confusion_matrix(
 @app.post("/api/ablation")
 def post_ablation(req: AblationRequest) -> dict[str, Any]:
     df: pd.DataFrame = _ACTIVE_STATE["df"]
-    res = run_ablation(
-        df,
-        feature_subset=req.feature_subset,
-        port_encoding=req.port_encoding,
-        flags_strategy=req.flags_strategy,
-        split_strategy=req.split_strategy,
-    )
+    try:
+        res = run_ablation(
+            df,
+            feature_subset=req.feature_subset,
+            port_encoding=req.port_encoding,
+            flags_strategy=req.flags_strategy,
+            split_strategy=req.split_strategy,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     top_row = max(res["results"], key=lambda r: r["ROC_AUC"])
     _ACTIVE_STATE["audit_log"].insert(
         0,
@@ -158,6 +187,8 @@ def post_ablation(req: AblationRequest) -> dict[str, Any]:
 @app.post("/api/upload")
 async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
     raw = await file.read()
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds 50 MB size limit.")
     filename = file.filename or "uploaded.csv"
     try:
         compression = "gzip" if filename.endswith(".gz") else None
@@ -172,18 +203,35 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
             detail=f"Uploaded dataset is missing required columns: {missing}",
         )
 
+    if len(df) < 25:
+        raise HTTPException(status_code=400, detail="Uploaded dataset must contain at least 25 rows.")
+
+    lbl = pd.to_numeric(df[TARGET_COL], errors="coerce")
+    if lbl.isna().any() or not set(lbl.unique()).issubset({0, 1}):
+        raise HTTPException(status_code=400, detail="Target column 'Label' must contain strictly binary 0/1 values with no nulls.")
+    if len(lbl.unique()) < 2 or int(lbl.value_counts().min()) < 5:
+        raise HTTPException(status_code=400, detail="Each binary class (0 and 1) must have at least 5 rows for 5-fold CV.")
+
+    df[TARGET_COL] = lbl.astype(int)
+    try:
+        new_results = compute_all_split_results(df)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to evaluate uploaded dataset: {exc}") from exc
+
+    flags_na = int(df["Flags"].isna().sum())
+    pay_gt = int((pd.to_numeric(df["Payload"], errors="coerce") > pd.to_numeric(df["Packet_Size"], errors="coerce")).sum())
+    top_strat = max(new_results["stratified"], key=lambda r: r["ROC_AUC"])
+
     _ACTIVE_STATE["df"] = df
     _ACTIVE_STATE["dataset_name"] = filename
     _ACTIVE_STATE["is_custom"] = True
-    _ACTIVE_STATE["audit_log"].insert(
-        0,
-        {
-            "ts": "UPLOAD",
-            "level": "INFO",
-            "source": "dataset_loader",
-            "msg": f"Loaded custom dataset {filename} ({len(df):,} × {df.shape[1]})",
-        },
-    )
+    _ACTIVE_STATE["results"] = new_results
+    _ACTIVE_STATE["audit_log"] = [
+        {"ts": "UPLOAD", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded custom dataset {filename} ({len(df):,} × {df.shape[1]})"},
+        {"ts": "EVAL", "level": "INFO", "source": "model_runner", "msg": f"Recomputed splits: best Stratified ROC-AUC {top_strat['ROC_AUC']:.4f} ({top_strat['Model']})"},
+        {"ts": "AUDIT", "level": "WARN" if (flags_na or pay_gt) else "INFO", "source": "physical_audit", "msg": f"Detected {pay_gt:,} rows with Payload > Packet_Size and {flags_na:,} missing Flags"},
+        {"ts": "GATE", "level": "WARN", "source": "provenance_gate", "msg": "Custom CSV active: confirm label semantics and provenance externally"},
+    ]
     return get_bootstrap()
 
 
@@ -192,13 +240,6 @@ def reset_dataset() -> dict[str, Any]:
     _ACTIVE_STATE["df"] = _DEFAULT_DF
     _ACTIVE_STATE["dataset_name"] = "iot_traffic_data.csv (workspace default)"
     _ACTIVE_STATE["is_custom"] = False
-    _ACTIVE_STATE["audit_log"].insert(
-        0,
-        {
-            "ts": "RESET",
-            "level": "INFO",
-            "source": "dataset_loader",
-            "msg": "Restored default iot_traffic_data.csv",
-        },
-    )
+    _ACTIVE_STATE["results"] = _DEFAULT_RESULTS
+    _ACTIVE_STATE["audit_log"] = _default_audit_log()
     return get_bootstrap()

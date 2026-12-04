@@ -143,6 +143,173 @@ def build_preprocessor(
     return ColumnTransformer(transformers)
 
 
+def _build_model_specs(n_trees: int = 50, lr_iter: int = 1000, include_svm: bool = True) -> dict[str, Any]:
+    """Return baseline classifier instances with consistent seed configuration."""
+    clfs: dict[str, Any] = {
+        "Logistic Regression": LogisticRegression(max_iter=lr_iter, random_state=RANDOM_STATE),
+        "Decision Tree": DecisionTreeClassifier(random_state=RANDOM_STATE),
+        "Random Forest": RandomForestClassifier(n_estimators=n_trees, random_state=RANDOM_STATE, n_jobs=1),
+        "Extra Trees": ExtraTreesClassifier(n_estimators=n_trees, random_state=RANDOM_STATE, n_jobs=1),
+    }
+    if include_svm:
+        clfs["RBF SVM"] = SVC(kernel="rbf", random_state=RANDOM_STATE)
+    return clfs
+
+
+def _compute_metrics(y_true: Any, preds: Any, scores: np.ndarray) -> dict[str, float]:
+    """Compute standard binary classification metrics rounded to 4 decimal places."""
+    try:
+        roc_val = float(roc_auc_score(y_true, scores))
+    except ValueError:
+        roc_val = 0.5
+    try:
+        pr_val = float(average_precision_score(y_true, scores))
+    except ValueError:
+        pr_val = float(np.mean(y_true))
+    return {
+        "Accuracy": round(float(accuracy_score(y_true, preds)), 4),
+        "Precision": round(float(precision_score(y_true, preds, zero_division=0)), 4),
+        "Recall": round(float(recall_score(y_true, preds, zero_division=0)), 4),
+        "F1": round(float(f1_score(y_true, preds, zero_division=0)), 4),
+        "ROC_AUC": round(roc_val, 4),
+        "PR_AUC": round(pr_val, 4),
+    }
+
+
+def _temporal_split(df: pd.DataFrame, cols: list[str]) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series, str]:
+    """Sort by Timestamp chronologically and return 80/20 train/test split plus boundary label."""
+    if "Timestamp" not in df.columns:
+        raise ValueError("Chronological split requires a 'Timestamp' column.")
+    work = df.copy()
+    work["_ts"] = pd.to_datetime(work["Timestamp"], errors="coerce")
+    if work["_ts"].isna().any():
+        bad = int(work["_ts"].isna().sum())
+        raise ValueError(f"Chronological split failed: {bad} unparseable Timestamp rows.")
+    work = work.sort_values("_ts", kind="mergesort").reset_index(drop=True)
+    cut = int(len(work) * (1.0 - TEST_SIZE))
+    if cut <= 0 or cut >= len(work):
+        raise ValueError("Dataset is too small for an 80/20 chronological split.")
+    X_train, X_test = work[cols].iloc[:cut], work[cols].iloc[cut:]
+    y_train = work[TARGET_COL].astype(int).iloc[:cut]
+    y_test = work[TARGET_COL].astype(int).iloc[cut:]
+    boundary = work["_ts"].iloc[cut - 1].strftime("%Y-%m-%d %H:%M:%S")
+    return X_train, X_test, y_train, y_test, boundary
+
+
+def compute_dataset_meta(df: pd.DataFrame, dataset_name: str, is_custom: bool) -> dict[str, Any]:
+    """Compute dynamic dataset dimensions, device distribution, and split boundary metadata."""
+    n = int(len(df))
+    test_n = max(1, int(round(n * TEST_SIZE)))
+    train_n = max(1, n - test_n)
+    if not is_custom and n == 10000:
+        train_n, test_n = 8000, 2000
+
+    if "Device_Type" in df.columns and n > 0:
+        dvc = df["Device_Type"].value_counts()
+        dev_count = int(len(dvc))
+        dev_min = int(dvc.min())
+        dev_max = int(dvc.max())
+        dev_uniform = dev_min == dev_max
+    else:
+        dev_count, dev_min, dev_max, dev_uniform = 0, 0, 0, False
+
+    has_temporal = False
+    temporal_boundary = "N/A (no Timestamp)"
+    temporal_train = int(n * (1.0 - TEST_SIZE))
+    temporal_test = n - temporal_train
+    if "Timestamp" in df.columns and n >= 10:
+        ts = pd.to_datetime(df["Timestamp"], errors="coerce")
+        if not ts.isna().any():
+            has_temporal = True
+            ts_sorted = ts.sort_values(kind="mergesort").reset_index(drop=True)
+            cut = int(n * (1.0 - TEST_SIZE))
+            if 0 < cut < n:
+                temporal_train = cut
+                temporal_test = n - cut
+                temporal_boundary = ts_sorted.iloc[cut - 1].strftime("%Y-%m-%d %H:%M:%S")
+
+    return {
+        "name": dataset_name,
+        "is_custom": is_custom,
+        "rows": n,
+        "cols": int(df.shape[1]),
+        "device_count": dev_count,
+        "device_min": dev_min,
+        "device_max": dev_max,
+        "device_uniform": dev_uniform,
+        "split_summary": {
+            "stratified_train": train_n,
+            "stratified_test": test_n,
+            "cv_folds": 5,
+            "cv_fold_test": max(1, n // 5),
+            "has_temporal": has_temporal,
+            "temporal_train": temporal_train,
+            "temporal_test": temporal_test,
+            "temporal_boundary": temporal_boundary,
+        },
+    }
+
+
+def compute_all_split_results(df: pd.DataFrame) -> dict[str, list[dict[str, Any]]]:
+    """Compute Stratified 80/20, 5-Fold Stratified CV, and Chronological 80/20 results for a dataset."""
+    X = df[FEATURES]
+    y = df[TARGET_COL].astype(int)
+    X_tr, X_te, y_tr, y_te = train_test_split(
+        X, y, test_size=TEST_SIZE, stratify=y, random_state=RANDOM_STATE
+    )
+
+    stratified_rows: list[dict[str, Any]] = []
+    for name, clf in _build_model_specs(n_trees=50, lr_iter=1000, include_svm=True).items():
+        pipe = Pipeline([("prep", build_preprocessor()), ("model", clf)])
+        pipe.fit(X_tr, y_tr)
+        preds = pipe.predict(X_te)
+        scores = _positive_scores(pipe, X_te)
+        stratified_rows.append({"Model": name, **_compute_metrics(y_te, preds, scores)})
+
+    include_cv_svm = len(df) <= 15000
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
+    cv_rows: list[dict[str, Any]] = []
+    for name, clf in _build_model_specs(n_trees=50, lr_iter=1000, include_svm=include_cv_svm).items():
+        fold_metrics: list[dict[str, float]] = []
+        for tr_i, va_i in cv.split(X, y):
+            pipe = Pipeline([("prep", build_preprocessor()), ("model", clone_or_fresh(clf))])
+            pipe.fit(X.iloc[tr_i], y.iloc[tr_i])
+            preds = pipe.predict(X.iloc[va_i])
+            scores = _positive_scores(pipe, X.iloc[va_i])
+            fold_metrics.append(_compute_metrics(y.iloc[va_i], preds, scores))
+        row: dict[str, Any] = {"Model": name}
+        for key in ("Accuracy", "Precision", "Recall", "F1", "ROC_AUC", "PR_AUC"):
+            vals = [fm[key] for fm in fold_metrics]
+            row[key] = round(float(np.mean(vals)), 4)
+            row[f"{key}_std"] = round(float(np.std(vals, ddof=1)), 4)
+        cv_rows.append(row)
+
+    temporal_rows: list[dict[str, Any]] = []
+    try:
+        Xt_tr, Xt_te, yt_tr, yt_te, _ = _temporal_split(df, FEATURES)
+        for name, clf in _build_model_specs(n_trees=100, lr_iter=2000, include_svm=False).items():
+            pipe = Pipeline([("prep", build_preprocessor()), ("model", clf)])
+            pipe.fit(Xt_tr, yt_tr)
+            preds = pipe.predict(Xt_te)
+            scores = _positive_scores(pipe, Xt_te)
+            temporal_rows.append({"Model": name, **_compute_metrics(yt_te, preds, scores)})
+    except ValueError:
+        temporal_rows = []
+
+    return {
+        "stratified": stratified_rows,
+        "cv5": cv_rows,
+        "temporal": temporal_rows,
+    }
+
+
+def clone_or_fresh(estimator: Any) -> Any:
+    """Return an unfitted clone of a scikit-learn estimator."""
+    from sklearn.base import clone
+
+    return clone(estimator)
+
+
 def _positive_scores(pipe: Pipeline, X: pd.DataFrame) -> np.ndarray:
     model = pipe.named_steps["model"]
     if hasattr(model, "predict_proba"):
@@ -345,7 +512,11 @@ def run_verification_checks(df: pd.DataFrame) -> dict[str, Any]:
         "PASS" if other_nulls == 0 else "WARN",
         f"{other_nulls:,} nulls",
         "0 nulls outside Flags",
-        "All 11 non-Flags columns contain zero missing cells.",
+        (
+            f"All {len(non_flags_cols)} non-Flags columns contain zero missing cells."
+            if other_nulls == 0
+            else f"{other_nulls:,} missing cell(s) detected outside Flags."
+        ),
     )
 
     flags_na = int(df["Flags"].isna().sum()) if "Flags" in df.columns else 0
@@ -356,18 +527,28 @@ def run_verification_checks(df: pd.DataFrame) -> dict[str, Any]:
         "WARN" if flags_na > 0 else "PASS",
         f"{flags_na:,} ({flags_pct:.2f}%)",
         "Documented mechanism",
-        "Mode-imputed inside training folds; indicator ablation available in Ablation Lab.",
+        (
+            "Mode-imputed inside training folds; indicator ablation available in Ablation Lab."
+            if flags_na > 0
+            else "No missing Flags entries observed in active dataset."
+        ),
     )
 
     if {"Payload", "Packet_Size"}.issubset(df.columns):
-        anom = int((df["Payload"] > df["Packet_Size"]).sum())
+        pay_num = pd.to_numeric(df["Payload"], errors="coerce")
+        pkt_num = pd.to_numeric(df["Packet_Size"], errors="coerce")
+        anom = int((pay_num > pkt_num).sum())
         add(
             "Quality",
             "Payload <= Packet_Size Consistency",
             "PASS" if anom == 0 else "WARN",
             f"{anom:,} violations ({anom / max(1, n) * 100:.2f}%)",
             "0 violations",
-            "Payload exceeds Packet_Size on nearly half of records; units unverified in CSV.",
+            (
+                "All records satisfy Payload <= Packet_Size."
+                if anom == 0
+                else f"{anom:,} records ({anom / max(1, n) * 100:.2f}%) have Payload > Packet_Size; units unverified."
+            ),
         )
 
     if {"Src_IP", "Dst_IP"}.issubset(df.columns):
@@ -378,19 +559,25 @@ def run_verification_checks(df: pd.DataFrame) -> dict[str, Any]:
             "PASS",
             f"Src: {us:,} | Dst: {ud:,}",
             "Excluded from baseline inputs",
-            "100% unique IP pairs confirm exclusion is mandatory to prevent memorization.",
+            f"{us:,} unique Src_IP and {ud:,} unique Dst_IP across {n:,} rows; excluded to prevent memorization.",
         )
 
     if "Timestamp" in df.columns:
         ts = pd.to_datetime(df["Timestamp"], errors="coerce")
         bad_ts = int(ts.isna().sum())
+        uniq_ts = int(df["Timestamp"].nunique())
+        rep_ts = max(0, n - uniq_ts)
         add(
             "Quality",
             "Timestamp Parsability & Uniqueness",
             "PASS" if bad_ts == 0 else "FAIL",
-            f"{df['Timestamp'].nunique():,} unique (sorted={bool(ts.is_monotonic_increasing)})",
+            f"{uniq_ts:,} unique (sorted={bool(ts.is_monotonic_increasing)})",
             "100% parseable; explicit sort",
-            "2 repeated timestamps; raw file unsorted so temporal split sorts chronologically.",
+            (
+                f"{rep_ts:,} repeated timestamp(s); chronological split explicitly sorts records."
+                if bad_ts == 0
+                else f"{bad_ts:,} unparseable Timestamp entry(s) found."
+            ),
         )
 
     if TARGET_COL in df.columns:
@@ -403,18 +590,27 @@ def run_verification_checks(df: pd.DataFrame) -> dict[str, Any]:
             "PASS" if 40.0 <= pct1 <= 60.0 else "WARN",
             f"0: {c0:,} | 1: {c1:,} ({pct1:.2f}%)",
             "Balanced ~50/50",
-            "Near-balanced classes prevent majority-class accuracy inflation.",
+            (
+                "Near-balanced classes prevent majority-class accuracy inflation."
+                if 40.0 <= pct1 <= 60.0
+                else f"Class imbalance detected ({pct1:.2f}% positive class)."
+            ),
         )
 
     if "Device_Type" in df.columns:
         dvc = df["Device_Type"].value_counts()
+        d_min, d_max = int(dvc.min()), int(dvc.max())
         add(
             "Balance",
             "Device Category Representation",
-            "PASS" if int(dvc.min()) == int(dvc.max()) else "WARN",
-            f"{len(dvc)} devices ({int(dvc.min()):,}–{int(dvc.max()):,} each)",
+            "PASS" if d_min == d_max else "WARN",
+            f"{len(dvc)} devices ({d_min:,}–{d_max:,} each)",
             "Uniform representation",
-            "Equal 1,000-row sampling across all 10 smart-home device categories.",
+            (
+                f"Uniform {d_min:,}-row representation across all {len(dvc)} device categories."
+                if d_min == d_max
+                else f"Uneven counts across {len(dvc)} device categories ({d_min:,}–{d_max:,} rows)."
+            ),
         )
 
     # Split & leakage checks
@@ -449,17 +645,18 @@ def run_verification_checks(df: pd.DataFrame) -> dict[str, Any]:
     if "Timestamp" in df.columns and TARGET_COL in df.columns and n >= 20:
         ts_df = df.copy()
         ts_df["_ts"] = pd.to_datetime(ts_df["Timestamp"], errors="coerce")
-        ts_df = ts_df.sort_values("_ts", kind="mergesort").reset_index(drop=True)
-        cut = int(len(ts_df) * (1.0 - TEST_SIZE))
-        tr_max, te_min = ts_df["_ts"].iloc[cut - 1], ts_df["_ts"].iloc[cut]
-        add(
-            "Leakage",
-            "Chronological 80/20 Split Boundary",
-            "PASS" if tr_max <= te_min else "FAIL",
-            f"Train ≤ {tr_max} | Test ≥ {te_min}",
-            "Zero temporal inversion",
-            f"Train Label-1: {ts_df[TARGET_COL].iloc[:cut].mean():.2%} | Test Label-1: {ts_df[TARGET_COL].iloc[cut:].mean():.2%}.",
-        )
+        if not ts_df["_ts"].isna().any():
+            ts_df = ts_df.sort_values("_ts", kind="mergesort").reset_index(drop=True)
+            cut = int(len(ts_df) * (1.0 - TEST_SIZE))
+            tr_max, te_min = ts_df["_ts"].iloc[cut - 1], ts_df["_ts"].iloc[cut]
+            add(
+                "Leakage",
+                "Chronological 80/20 Split Boundary",
+                "PASS" if tr_max <= te_min else "FAIL",
+                f"Train ≤ {tr_max} | Test ≥ {te_min}",
+                "Zero temporal inversion",
+                f"Train Label-1: {ts_df[TARGET_COL].iloc[:cut].mean():.2%} | Test Label-1: {ts_df[TARGET_COL].iloc[cut:].mean():.2%}.",
+            )
 
     add(
         "Provenance",
@@ -486,12 +683,7 @@ def compute_confusion_details(
 ) -> dict[str, Any]:
     """Compute exact 2x2 confusion matrix and per-class metrics for a selected model and split."""
     if split == "temporal":
-        work = df.copy()
-        work["_ts"] = pd.to_datetime(work["Timestamp"], errors="coerce")
-        work = work.sort_values("_ts", kind="mergesort").reset_index(drop=True)
-        cut = int(len(work) * (1.0 - TEST_SIZE))
-        X_train, X_test = work[FEATURES].iloc[:cut], work[FEATURES].iloc[cut:]
-        y_train, y_test = work[TARGET_COL].astype(int).iloc[:cut], work[TARGET_COL].astype(int).iloc[cut:]
+        X_train, X_test, y_train, y_test, _ = _temporal_split(df, FEATURES)
         n_trees, lr_iter = 100, 2000
     else:
         X = df[FEATURES]
@@ -501,13 +693,7 @@ def compute_confusion_details(
         )
         n_trees, lr_iter = 50, 1000
 
-    clfs = {
-        "Logistic Regression": LogisticRegression(max_iter=lr_iter, random_state=RANDOM_STATE),
-        "Decision Tree": DecisionTreeClassifier(random_state=RANDOM_STATE),
-        "Random Forest": RandomForestClassifier(n_estimators=n_trees, random_state=RANDOM_STATE, n_jobs=1),
-        "Extra Trees": ExtraTreesClassifier(n_estimators=n_trees, random_state=RANDOM_STATE, n_jobs=1),
-        "RBF SVM": SVC(kernel="rbf", random_state=RANDOM_STATE),
-    }
+    clfs = _build_model_specs(n_trees=n_trees, lr_iter=lr_iter, include_svm=True)
     if model_name not in clfs:
         raise ValueError(f"Unsupported model: {model_name}")
 
@@ -526,14 +712,7 @@ def compute_confusion_details(
         "fp": fp,
         "fn": fn,
         "tp": tp,
-        "metrics": {
-            "Accuracy": round(float(accuracy_score(y_test, preds)), 4),
-            "Precision": round(float(precision_score(y_test, preds, zero_division=0)), 4),
-            "Recall": round(float(recall_score(y_test, preds, zero_division=0)), 4),
-            "F1": round(float(f1_score(y_test, preds, zero_division=0)), 4),
-            "ROC_AUC": round(float(roc_auc_score(y_test, scores)), 4),
-            "PR_AUC": round(float(average_precision_score(y_test, scores)), 4),
-        },
+        "metrics": _compute_metrics(y_test, preds, scores),
     }
 
 
@@ -562,7 +741,7 @@ def run_ablation(
         "packet_proto_device": ["Device_Type", "Src_Port", "Dst_Port", "Protocol", "Packet_Size", "Payload"],
         "leakage_ip_test": FEATURES + ["Src_IP", "Dst_IP"],
     }
-    selected = list(subsets.get(feature_subset, FEATURES))
+    selected = [c for c in subsets.get(feature_subset, FEATURES) if c in work.columns]
     cat_cols = [c for c in selected if c in CAT_COLS or c in {"Src_IP", "Dst_IP"}]
     num_cols = [c for c in selected if c in NUM_COLS]
 
@@ -586,22 +765,12 @@ def run_ablation(
     active_cols = cat_cols + num_cols
     X = work[active_cols]
     y = work[TARGET_COL].astype(int)
-
-    models = {
-        "Logistic Regression": LogisticRegression(max_iter=1000, random_state=RANDOM_STATE),
-        "Decision Tree": DecisionTreeClassifier(random_state=RANDOM_STATE),
-        "Random Forest": RandomForestClassifier(n_estimators=50, random_state=RANDOM_STATE, n_jobs=1),
-        "Extra Trees": ExtraTreesClassifier(n_estimators=50, random_state=RANDOM_STATE, n_jobs=1),
-    }
+    models = _build_model_specs(n_trees=50, lr_iter=1000, include_svm=False)
 
     rows: list[dict[str, Any]] = []
     if split_strategy in {"stratified", "temporal"}:
         if split_strategy == "temporal":
-            work["_ts"] = pd.to_datetime(work["Timestamp"], errors="coerce")
-            work = work.sort_values("_ts", kind="mergesort").reset_index(drop=True)
-            cut = int(len(work) * (1.0 - TEST_SIZE))
-            X_tr, X_te = work[active_cols].iloc[:cut], work[active_cols].iloc[cut:]
-            y_tr, y_te = work[TARGET_COL].astype(int).iloc[:cut], work[TARGET_COL].astype(int).iloc[cut:]
+            X_tr, X_te, y_tr, y_te, _ = _temporal_split(work, active_cols)
         else:
             X_tr, X_te, y_tr, y_te = train_test_split(
                 X, y, test_size=TEST_SIZE, stratify=y, random_state=RANDOM_STATE
@@ -617,53 +786,38 @@ def run_ablation(
             pipe.fit(X_tr, y_tr)
             preds = pipe.predict(X_te)
             scores = _positive_scores(pipe, X_te)
-            rows.append(
-                {
-                    "Model": name,
-                    "Accuracy": round(float(accuracy_score(y_te, preds)), 4),
-                    "Precision": round(float(precision_score(y_te, preds, zero_division=0)), 4),
-                    "Recall": round(float(recall_score(y_te, preds, zero_division=0)), 4),
-                    "F1": round(float(f1_score(y_te, preds, zero_division=0)), 4),
-                    "ROC_AUC": round(float(roc_auc_score(y_te, scores)), 4),
-                    "PR_AUC": round(float(average_precision_score(y_te, scores)), 4),
-                }
-            )
+            rows.append({"Model": name, **_compute_metrics(y_te, preds, scores)})
     else:
         if split_strategy == "device_group":
-            splitter = GroupKFold(n_splits=5)
+            n_groups = int(work["Device_Type"].nunique())
+            if n_groups < 2:
+                raise ValueError("Device-grouped split requires at least 2 Device_Type groups.")
+            splitter = GroupKFold(n_splits=min(5, n_groups))
             split_iter = list(splitter.split(X, y, groups=work["Device_Type"]))
         else:
             splitter = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
             split_iter = list(splitter.split(X, y))
 
         for name, clf in models.items():
-            accs, precs, recs, f1s, aucs, praucs = [], [], [], [], [], []
+            fold_scores: list[dict[str, float]] = []
             for tr_i, va_i in split_iter:
                 pipe = Pipeline(
                     [
                         ("prep", build_preprocessor(cat_cols, num_cols, add_indicator)),
-                        ("model", clf),
+                        ("model", clone_or_fresh(clf)),
                     ]
                 )
                 pipe.fit(X.iloc[tr_i], y.iloc[tr_i])
                 preds = pipe.predict(X.iloc[va_i])
                 scores = _positive_scores(pipe, X.iloc[va_i])
-                yv = y.iloc[va_i]
-                accs.append(accuracy_score(yv, preds))
-                precs.append(precision_score(yv, preds, zero_division=0))
-                recs.append(recall_score(yv, preds, zero_division=0))
-                f1s.append(f1_score(yv, preds, zero_division=0))
-                aucs.append(roc_auc_score(yv, scores))
-                praucs.append(average_precision_score(yv, scores))
+                fold_scores.append(_compute_metrics(y.iloc[va_i], preds, scores))
             rows.append(
                 {
                     "Model": name,
-                    "Accuracy": round(float(np.mean(accs)), 4),
-                    "Precision": round(float(np.mean(precs)), 4),
-                    "Recall": round(float(np.mean(recs)), 4),
-                    "F1": round(float(np.mean(f1s)), 4),
-                    "ROC_AUC": round(float(np.mean(aucs)), 4),
-                    "PR_AUC": round(float(np.mean(praucs)), 4),
+                    **{
+                        k: round(float(np.mean([fs[k] for fs in fold_scores])), 4)
+                        for k in ("Accuracy", "Precision", "Recall", "F1", "ROC_AUC", "PR_AUC")
+                    },
                 }
             )
 
@@ -681,5 +835,45 @@ def run_ablation(
     }
 
 
-def get_feature_policy_dicts() -> list[dict[str, str]]:
-    return [asdict(r) for r in FEATURE_POLICY]
+def _dynamic_rationale(df: pd.DataFrame, column: str, fallback: str) -> str:
+    """Build observed rationale text from the active dataframe for a schema column."""
+    if column not in df.columns:
+        return "Not present in uploaded CSV"
+    n = max(1, len(df))
+    if column == "Device_Type":
+        vc = df[column].value_counts()
+        return f"{len(vc)} device classes ({int(vc.min()):,}–{int(vc.max()):,} rows each)"
+    if column == "Protocol":
+        vc = df[column].value_counts()
+        parts = [f"{k}: {int(v):,}" for k, v in vc.head(3).items()]
+        return " | ".join(parts)
+    if column == "Flags":
+        na_cnt = int(df[column].isna().sum())
+        return f"{na_cnt:,} missing values ({na_cnt / n * 100:.2f}%)"
+    if column == "Activity":
+        vals = df[column].dropna().unique().tolist()
+        return " / ".join(str(v) for v in vals[:4])
+    if column in NUM_COLS:
+        s = pd.to_numeric(df[column], errors="coerce").dropna()
+        if s.empty:
+            return fallback
+        extra = " (units unverified)" if column == "Payload" else ""
+        return f"Observed range {int(s.min()):,}–{int(s.max()):,}{extra}"
+    if column == "Timestamp":
+        return f"{int(df[column].nunique()):,} unique values; chronological split"
+    if column in {"Src_IP", "Dst_IP"}:
+        return f"{int(df[column].nunique()):,} unique IPs; prevents memorization"
+    if column == "Label":
+        vc = df[column].value_counts()
+        return f"{int(vc.get(0, 0)):,} Label 0 vs {int(vc.get(1, 0)):,} Label 1"
+    return fallback
+
+
+def get_feature_policy_dicts(df: pd.DataFrame | None = None) -> list[dict[str, str]]:
+    """Return column leakage policy entries, populated dynamically when a dataframe is supplied."""
+    rows = [asdict(r) for r in FEATURE_POLICY]
+    if df is None:
+        return rows
+    for row in rows:
+        row["rationale"] = _dynamic_rationale(df, row["column"], row["rationale"])
+    return rows

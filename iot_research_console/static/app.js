@@ -73,8 +73,19 @@
 
   function statusPill(status) {
     const s = String(status).toUpperCase();
-    const cls = s === "PASS" || s === "VERIFIED" ? "pill-pass" : s === "FAIL" || s === "CRITICAL" ? "pill-fail" : "pill-warn";
+    const cls = s === "PASS" || s === "VERIFIED" || s === "SIGNAL" ? "pill-pass" : s === "FAIL" || s === "CRITICAL" ? "pill-fail" : "pill-warn";
     return `<span class="pill ${cls}">${esc(status)}</span>`;
+  }
+
+  function classifySignal(rocAuc) {
+    const v = Number(rocAuc) || 0;
+    if (v >= 0.7) {
+      return { label: "Signal", status: "PASS", deltaCls: "delta-good", color: "var(--green)", desc: "Strong signal" };
+    }
+    if (v >= 0.55) {
+      return { label: "Weak", status: "WARN", deltaCls: "delta-warn", color: "var(--amber)", desc: "Weak signal" };
+    }
+    return { label: "Near Chance", status: "WARN", deltaCls: "delta-bad", color: "var(--red)", desc: "Near chance" };
   }
 
   function renderSidebarHealth() {
@@ -133,28 +144,38 @@
     const { mode, payload } = state.inspector;
 
     if (mode === "provenance") {
+      const meta = state.boot.dataset_meta;
+      const splits = meta.split_summary || {};
       const diffHtml = state.boot.provenance_diff
         .map((d) => `<div class="diff-${esc(d.kind)}">${esc(d.text)}</div>`)
         .join("");
+      const scopeDesc = meta.is_custom
+        ? `Custom CSV <code>${esc(meta.name)}</code> loaded. Verify label semantics and capture provenance externally before making security claims.`
+        : `Binary <code>Label</code> (0 / 1) definitions and capture provenance are not documented in <code>${esc(meta.name)}</code>. Do not frame baseline scores as intrusion detection.`;
+      const stratVal = splits.stratified_train
+        ? `${splits.stratified_train.toLocaleString()} / ${splits.stratified_test.toLocaleString()}`
+        : "80% / 20%";
+      const cvVal = splits.cv_fold_test
+        ? `5 × ~${splits.cv_fold_test.toLocaleString()} (seed 42)`
+        : "5 folds (seed 42)";
+      const tempVal = splits.has_temporal ? splits.temporal_boundary : "N/A (no Timestamp)";
+
       host.innerHTML = `
         <div class="card">
           <div class="card-head">
             <h3 class="card-title">Provenance &amp; Scope Gate</h3>
             ${statusPill("WARN")}
           </div>
-          <p class="view-sub">
-            Binary <code>Label</code> (0 / 1) definitions and capture provenance are not documented in
-            <code>${esc(state.boot.dataset_meta.name)}</code>. Do not frame baseline scores as intrusion detection.
-          </p>
+          <p class="view-sub">${scopeDesc}</p>
           <div class="diff-box">${diffHtml}</div>
           <div class="btn-row">
             <button type="button" class="btn-primary" id="insp-go-audit">Review Audit Checks</button>
             <button type="button" class="btn-secondary" id="insp-go-limits">Limitations</button>
           </div>
           <div class="kv-list">
-            <div class="kv-row"><span class="kv-key">Stratified 80/20</span><span class="kv-val">8,000 / 2,000</span></div>
-            <div class="kv-row"><span class="kv-key">5-Fold CV</span><span class="kv-val">5 × 2,000 (seed 42)</span></div>
-            <div class="kv-row"><span class="kv-key">Temporal Boundary</span><span class="kv-val">2024-05-27 19:17:40</span></div>
+            <div class="kv-row"><span class="kv-key">Stratified 80/20</span><span class="kv-val">${esc(stratVal)}</span></div>
+            <div class="kv-row"><span class="kv-key">5-Fold CV</span><span class="kv-val">${esc(cvVal)}</span></div>
+            <div class="kv-row"><span class="kv-key">Temporal Boundary</span><span class="kv-val">${esc(tempVal)}</span></div>
             <div class="kv-row"><span class="kv-key">Payload &gt; Pkt_Size</span><span class="kv-val">${state.boot.eda.anomalies.payload_gt_pkt.toLocaleString()} rows</span></div>
           </div>
         </div>`;
@@ -165,6 +186,7 @@
 
     if (mode === "model" && payload) {
       const { row, cm, split } = payload;
+      const sig = classifySignal(row.ROC_AUC);
       const splitLabel = split === "temporal" ? "Chronological 80/20" : split === "cv5" ? "5-Fold CV (Confusion from Stratified 80/20)" : "Stratified 80/20 Holdout";
       const cmHtml = cm
         ? `<div class="kv-list">
@@ -179,7 +201,7 @@
         <div class="card">
           <div class="card-head">
             <h3 class="card-title">${esc(row.Model)}</h3>
-            ${statusPill(row.ROC_AUC >= 0.5 ? "PASS" : "WARN")}
+            ${statusPill(sig.label)}
           </div>
           <p class="view-sub">${esc(splitLabel)}</p>
           <div class="kv-list">
@@ -190,7 +212,7 @@
             <div class="kv-row"><span class="kv-key">ROC-AUC</span><span class="kv-val">${Number(row.ROC_AUC).toFixed(4)}</span></div>
             <div class="kv-row"><span class="kv-key">PR-AUC</span><span class="kv-val">${Number(row.PR_AUC).toFixed(4)}</span></div>
           </div>
-          <h4 class="card-title mt-md">2×2 Confusion Matrix (n = ${cm ? cm.n_test.toLocaleString() : "2,000"})</h4>
+          <h4 class="card-title mt-md">2×2 Confusion Matrix (n = ${cm ? cm.n_test.toLocaleString() : "..."})</h4>
           ${cm && cm.source ? `<p class="view-sub" style="margin-block-end:0.35rem;">Source: <code>${esc(cm.source)}</code></p>` : ""}
           ${cmHtml}
           <p class="view-sub">FP/FN reflect errors against raw encoded <code>Label = 1</code>, not confirmed security events.</p>
@@ -280,7 +302,7 @@
   }
 
   function renderOverview(host) {
-    const { paper, eda, results, audit_log } = state.boot;
+    const { paper, eda, results, audit_log, dataset_meta } = state.boot;
     const baseRows = results[state.overviewSplit] || [];
     const q = state.overviewFilter.trim().toLowerCase();
     const filteredRows = q ? baseRows.filter((r) => r.Model.toLowerCase().includes(q)) : baseRows;
@@ -288,6 +310,11 @@
     const bestBase = results.stratified.reduce((a, b) => (b.ROC_AUC > a.ROC_AUC ? b : a), results.stratified[0]);
     const bestCv = results.cv5.reduce((a, b) => (b.Accuracy > a.Accuracy ? b : a), results.cv5[0]);
     const flagsPct = (eda.anomalies.flags_missing / Math.max(1, eda.total_rows)) * 100;
+    const devDelta = dataset_meta.device_uniform
+      ? `${dataset_meta.device_count} devices × ${dataset_meta.device_min.toLocaleString()} rows`
+      : `${dataset_meta.device_count} devices (${dataset_meta.device_min.toLocaleString()}–${dataset_meta.device_max.toLocaleString()} rows)`;
+    const baseSig = classifySignal(bestBase.ROC_AUC);
+    const cvSig = classifySignal(bestCv.ROC_AUC);
 
     const kpis = [
       {
@@ -295,32 +322,32 @@
         val: eda.total_rows.toLocaleString(),
         spark: eda.devices.map((d) => d.total),
         color: "var(--lime)",
-        delta: `${eda.devices.length} devices × 1,000 rows`,
-        deltaCls: "delta-good",
+        delta: devDelta,
+        deltaCls: dataset_meta.device_uniform ? "delta-good" : "delta-warn",
       },
       {
         label: "FLAGS MISSINGNESS",
         val: `${flagsPct.toFixed(2)}%`,
         spark: [0, 0, 0, 0, eda.anomalies.flags_missing, 0, 0],
-        color: "var(--amber)",
+        color: eda.anomalies.flags_missing > 0 ? "var(--amber)" : "var(--green)",
         delta: `${eda.anomalies.flags_missing.toLocaleString()} missing Flags`,
-        deltaCls: "delta-warn",
+        deltaCls: eda.anomalies.flags_missing > 0 ? "delta-warn" : "delta-good",
       },
       {
         label: "BEST HOLDOUT ROC-AUC",
         val: Number(bestBase.ROC_AUC).toFixed(4),
         spark: results.stratified.map((r) => r.ROC_AUC),
-        color: "var(--red)",
-        delta: `Near chance · ${bestBase.Model}`,
-        deltaCls: "delta-bad",
+        color: baseSig.color,
+        delta: `${baseSig.desc} · ${bestBase.Model}`,
+        deltaCls: baseSig.deltaCls,
       },
       {
         label: "5-FOLD CV ACCURACY",
         val: Number(bestCv.Accuracy).toFixed(4),
         spark: results.cv5.map((r) => r.Accuracy),
-        color: "var(--green)",
+        color: cvSig.color,
         delta: `±${Number(bestCv.Accuracy_std).toFixed(4)} SD · ${bestCv.Model}`,
-        deltaCls: "delta-warn",
+        deltaCls: cvSig.deltaCls,
       },
     ];
 
@@ -372,21 +399,23 @@
             </tr>
           </thead>
           <tbody>
-            ${filteredRows
-              .map(
-                (r) => `
-              <tr data-model="${esc(r.Model)}">
-                <th scope="row">${esc(r.Model)}</th>
-                <td class="num" data-label="Accuracy">${Number(r.Accuracy).toFixed(4)}</td>
-                <td class="num" data-label="Precision">${Number(r.Precision).toFixed(4)}</td>
-                <td class="num" data-label="Recall">${Number(r.Recall).toFixed(4)}</td>
-                <td class="num" data-label="F1">${Number(r.F1).toFixed(4)}</td>
-                <td class="num" data-label="ROC-AUC">${Number(r.ROC_AUC).toFixed(4)}</td>
-                <td class="num" data-label="PR-AUC">${Number(r.PR_AUC).toFixed(4)}</td>
-                <td data-label="Status">${statusPill("Near Chance")}</td>
-              </tr>`
-              )
-              .join("")}
+            ${filteredRows.length
+              ? filteredRows
+                  .map(
+                    (r) => `
+                  <tr data-model="${esc(r.Model)}">
+                    <th scope="row">${esc(r.Model)}</th>
+                    <td class="num" data-label="Accuracy">${Number(r.Accuracy).toFixed(4)}</td>
+                    <td class="num" data-label="Precision">${Number(r.Precision).toFixed(4)}</td>
+                    <td class="num" data-label="Recall">${Number(r.Recall).toFixed(4)}</td>
+                    <td class="num" data-label="F1">${Number(r.F1).toFixed(4)}</td>
+                    <td class="num" data-label="ROC-AUC">${Number(r.ROC_AUC).toFixed(4)}</td>
+                    <td class="num" data-label="PR-AUC">${Number(r.PR_AUC).toFixed(4)}</td>
+                    <td data-label="Status">${statusPill(classifySignal(r.ROC_AUC).label)}</td>
+                  </tr>`
+                  )
+                  .join("")
+              : `<tr><td colspan="8" class="view-sub">No results available for this split (e.g., Timestamp missing or model filter empty).</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -485,11 +514,31 @@
   }
 
   function renderMethodology(host) {
-    const { feature_policy, methodology } = state.boot;
+    const { feature_policy, methodology, dataset_meta } = state.boot;
+    const splits = dataset_meta.split_summary || {};
     const filteredPolicy =
       state.policyRoleFilter === "ALL"
         ? feature_policy
         : feature_policy.filter((p) => p.role.toUpperCase() === state.policyRoleFilter);
+
+    const activeSplits = [
+      {
+        name: "80/20 Stratified Holdout",
+        summary: splits.stratified_train
+          ? `${splits.stratified_train.toLocaleString()} / ${splits.stratified_test.toLocaleString()}`
+          : "80% / 20%",
+      },
+      {
+        name: "5-Fold Stratified Cross-Validation",
+        summary: splits.cv_fold_test ? `5 × ~${splits.cv_fold_test.toLocaleString()} / fold` : "5 folds",
+      },
+      {
+        name: "Chronological 80/20 Holdout",
+        summary: splits.has_temporal
+          ? `${splits.temporal_train.toLocaleString()} / ${splits.temporal_test.toLocaleString()} (cut ${splits.temporal_boundary})`
+          : "Unavailable (no Timestamp)",
+      },
+    ];
 
     host.innerHTML = `
       <div class="view-header">
@@ -513,7 +562,7 @@
 
       <div tabindex="0" role="region" aria-labelledby="fp-cap" class="table-wrapper">
         <table class="data-table">
-          <caption id="fp-cap">12-column dataset schema and leakage policy</caption>
+          <caption id="fp-cap">${dataset_meta.cols}-column dataset schema and leakage policy</caption>
           <thead>
             <tr>
               <th scope="col">Column</th>
@@ -554,9 +603,9 @@
         <article class="card">
           <div class="card-head"><h2 class="card-title">Three Evaluation Splits</h2></div>
           <div class="kv-list">
-            ${methodology.split_protocols
+            ${activeSplits
               .map(
-                (s) => `<div class="kv-row"><span class="kv-key">${esc(s.name)}</span><span class="kv-val">${esc(s.train_n)} / ${esc(s.test_n)}</span></div>`
+                (s) => `<div class="kv-row"><span class="kv-key">${esc(s.name)}</span><span class="kv-val">${esc(s.summary)}</span></div>`
               )
               .join("")}
           </div>
@@ -782,85 +831,102 @@
             </tr>
           </thead>
           <tbody>
-            ${rows
-              .map((r) => {
-                const fmt = (k) =>
-                  hasStd && r[`${k}_std`] !== undefined
-                    ? `${Number(r[k]).toFixed(4)} ± ${Number(r[`${k}_std`]).toFixed(4)}`
-                    : Number(r[k]).toFixed(4);
-                return `
-                  <tr data-rmodel="${esc(r.Model)}">
-                    <th scope="row">${esc(r.Model)}</th>
-                    <td class="num" data-label="Accuracy">${fmt("Accuracy")}</td>
-                    <td class="num" data-label="Precision">${fmt("Precision")}</td>
-                    <td class="num" data-label="Recall">${fmt("Recall")}</td>
-                    <td class="num" data-label="F1">${fmt("F1")}</td>
-                    <td class="num" data-label="ROC-AUC">${fmt("ROC_AUC")}</td>
-                    <td class="num" data-label="PR-AUC">${fmt("PR_AUC")}</td>
-                  </tr>`;
-              })
-              .join("")}
+            ${rows.length
+              ? rows
+                  .map((r) => {
+                    const fmt = (k) =>
+                      hasStd && r[`${k}_std`] !== undefined
+                        ? `${Number(r[k]).toFixed(4)} ± ${Number(r[`${k}_std`]).toFixed(4)}`
+                        : Number(r[k]).toFixed(4);
+                    return `
+                      <tr data-rmodel="${esc(r.Model)}">
+                        <th scope="row">${esc(r.Model)}</th>
+                        <td class="num" data-label="Accuracy">${fmt("Accuracy")}</td>
+                        <td class="num" data-label="Precision">${fmt("Precision")}</td>
+                        <td class="num" data-label="Recall">${fmt("Recall")}</td>
+                        <td class="num" data-label="F1">${fmt("F1")}</td>
+                        <td class="num" data-label="ROC-AUC">${fmt("ROC_AUC")}</td>
+                        <td class="num" data-label="PR-AUC">${fmt("PR_AUC")}</td>
+                      </tr>`;
+                  })
+                  .join("")
+              : `<tr><td colspan="7" class="view-sub">No results available for this split (chronological evaluation requires valid Timestamp values).</td></tr>`}
           </tbody>
         </table>
       </div>`;
 
-    // SVG Bar chart with 0.50 chance baseline
+    // SVG Bar chart with dynamic Y-axis scale and 0.50 chance baseline
     const svgHost = document.getElementById("results-svg-host");
-    const width = 680;
-    const height = 235;
-    const margin = { top: 24, right: 20, bottom: 38, left: 48 };
-    const plotW = width - margin.left - margin.right;
-    const plotH = height - margin.top - margin.bottom;
-    const yToPx = (val) => margin.top + plotH - (val / 0.65) * plotH;
-
-    const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}` });
-    [0, 0.2, 0.4, 0.5, 0.6].forEach((tick) => {
-      const y = yToPx(tick);
-      const isChance = tick === 0.5;
-      svg.appendChild(
-        svgEl("line", {
-          x1: margin.left,
-          y1: y,
-          x2: width - margin.right,
-          y2: y,
-          stroke: isChance ? "#eab308" : "#23292e",
-          "stroke-dasharray": isChance ? "5 4" : "none",
-          "stroke-width": isChance ? 1.5 : 1,
-        })
+    if (!rows.length) {
+      svgHost.innerHTML = `<p class="view-sub">No model scores computed for this split.</p>`;
+    } else {
+      const width = 680;
+      const height = 235;
+      const margin = { top: 24, right: 20, bottom: 38, left: 48 };
+      const plotW = width - margin.left - margin.right;
+      const plotH = height - margin.top - margin.bottom;
+      const peak = Math.max(
+        0.55,
+        ...rows.map((r) => Number(r[m]) + (hasStd ? Number(r[`${m}_std`] || 0) : 0))
       );
-      svg.appendChild(
-        svgEl("text", { x: margin.left - 8, y: y + 4, "text-anchor": "end", fill: isChance ? "#eab308" : "#8a949e", "font-size": 10.5, "font-family": "monospace" }, tick.toFixed(1))
-      );
-    });
+      const yMax = peak <= 0.62 ? 0.65 : peak <= 0.82 ? 0.85 : 1.05;
+      const ticks =
+        yMax <= 0.65
+          ? [0, 0.2, 0.4, 0.5, 0.6]
+          : yMax <= 0.85
+            ? [0, 0.2, 0.4, 0.5, 0.6, 0.8]
+            : [0, 0.25, 0.5, 0.75, 1.0];
+      const yToPx = (val) => margin.top + plotH - (Math.min(yMax, Math.max(0, val)) / yMax) * plotH;
 
-    const slotW = plotW / Math.max(1, rows.length);
-    const barW = Math.min(64, slotW * 0.55);
-    rows.forEach((r, idx) => {
-      const val = Number(r[m]);
-      const std = hasStd ? Number(r[`${m}_std`] || 0) : 0;
-      const cx = margin.left + idx * slotW + slotW / 2;
-      const top = yToPx(val);
-      const rect = svgEl("rect", {
-        x: cx - barW / 2,
-        y: top,
-        width: barW,
-        height: Math.max(2, yToPx(0) - top),
-        rx: 4,
-        fill: val >= 0.5 ? "#d4f038" : "#60a5fa",
+      const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}` });
+      ticks.forEach((tick) => {
+        const y = yToPx(tick);
+        const isChance = tick === 0.5;
+        svg.appendChild(
+          svgEl("line", {
+            x1: margin.left,
+            y1: y,
+            x2: width - margin.right,
+            y2: y,
+            stroke: isChance ? "#eab308" : "#23292e",
+            "stroke-dasharray": isChance ? "5 4" : "none",
+            "stroke-width": isChance ? 1.5 : 1,
+          })
+        );
+        svg.appendChild(
+          svgEl("text", { x: margin.left - 8, y: y + 4, "text-anchor": "end", fill: isChance ? "#eab308" : "#8a949e", "font-size": 10.5, "font-family": "monospace" }, tick.toFixed(tick % 0.25 === 0 && tick !== 0.5 && tick !== 0 ? 2 : 1))
+        );
       });
-      attachTooltip(rect, hasStd ? `${r.Model} · ${m}: ${val.toFixed(4)} ± ${std.toFixed(4)}` : `${r.Model} · ${m}: ${val.toFixed(4)}`);
-      svg.appendChild(rect);
 
-      if (hasStd && std > 0) {
-        const yt = yToPx(Math.min(0.65, val + std));
-        const yb = yToPx(Math.max(0, val - std));
-        svg.appendChild(svgEl("line", { x1: cx, y1: yt, x2: cx, y2: yb, stroke: "#edf2f7", "stroke-width": 1.5 }));
-      }
+      const slotW = plotW / Math.max(1, rows.length);
+      const barW = Math.min(64, slotW * 0.55);
+      rows.forEach((r, idx) => {
+        const val = Number(r[m]);
+        const std = hasStd ? Number(r[`${m}_std`] || 0) : 0;
+        const cx = margin.left + idx * slotW + slotW / 2;
+        const top = yToPx(val);
+        const rect = svgEl("rect", {
+          x: cx - barW / 2,
+          y: top,
+          width: barW,
+          height: Math.max(2, yToPx(0) - top),
+          rx: 4,
+          fill: val >= 0.5 ? "#d4f038" : "#60a5fa",
+        });
+        attachTooltip(rect, hasStd ? `${r.Model} · ${m}: ${val.toFixed(4)} ± ${std.toFixed(4)}` : `${r.Model} · ${m}: ${val.toFixed(4)}`);
+        svg.appendChild(rect);
 
-      svg.appendChild(svgEl("text", { x: cx, y: top - 6, "text-anchor": "middle", fill: "#edf2f7", "font-size": 10.5, "font-family": "monospace" }, val.toFixed(4)));
-      svg.appendChild(svgEl("text", { x: cx, y: height - 14, "text-anchor": "middle", fill: "#8a949e", "font-size": 11 }, r.Model));
-    });
-    svgHost.appendChild(svg);
+        if (hasStd && std > 0) {
+          const yt = yToPx(Math.min(yMax, val + std));
+          const yb = yToPx(Math.max(0, val - std));
+          svg.appendChild(svgEl("line", { x1: cx, y1: yt, x2: cx, y2: yb, stroke: "#edf2f7", "stroke-width": 1.5 }));
+        }
+
+        svg.appendChild(svgEl("text", { x: cx, y: top - 6, "text-anchor": "middle", fill: "#edf2f7", "font-size": 10.5, "font-family": "monospace" }, val.toFixed(4)));
+        svg.appendChild(svgEl("text", { x: cx, y: height - 14, "text-anchor": "middle", fill: "#8a949e", "font-size": 11 }, r.Model));
+      });
+      svgHost.appendChild(svg);
+    }
 
     host.querySelectorAll("[data-rsplit]").forEach((b) => {
       b.addEventListener("click", () => {
@@ -1259,31 +1325,52 @@
 
     // CSV upload
     const fileInput = document.getElementById("csv-file-input");
-    document.getElementById("upload-csv-btn").addEventListener("click", () => fileInput.click());
+    const uploadBtn = document.getElementById("upload-csv-btn");
+    const resetBtn = document.getElementById("reset-csv-btn");
+
+    function applyDatasetBootstrap(bootData) {
+      state.boot = bootData;
+      state.edaData = null;
+      state.edaFilters = { device: "All", protocol: "All", activity: "All", flags: "All" };
+      state.lastAblation = null;
+      state.ablationHistory = [];
+      renderSidebarHealth();
+      renderCurrentView();
+      openInspector("provenance", "PROVENANCE GATE", null);
+    }
+
+    uploadBtn.addEventListener("click", () => fileInput.click());
     fileInput.addEventListener("change", async () => {
       if (!fileInput.files.length) return;
       const fd = new FormData();
       fd.append("file", fileInput.files[0]);
-      const res = await fetch("/api/upload", { method: "POST", body: fd });
-      if (!res.ok) {
-        const err = await res.json();
-        alert(err.detail || "Upload failed");
-        return;
+      uploadBtn.disabled = true;
+      uploadBtn.textContent = "Evaluating...";
+      try {
+        const res = await fetch("/api/upload", { method: "POST", body: fd });
+        if (!res.ok) {
+          const err = await res.json();
+          alert(err.detail || "Upload failed");
+          return;
+        }
+        applyDatasetBootstrap(await res.json());
+      } catch (err) {
+        alert(`Upload failed: ${err}`);
+      } finally {
+        fileInput.value = "";
+        uploadBtn.disabled = false;
+        uploadBtn.textContent = "Upload CSV";
       }
-      state.boot = await res.json();
-      state.edaData = null;
-      renderSidebarHealth();
-      renderCurrentView();
-      openInspector("provenance", "PROVENANCE GATE", null);
     });
 
-    document.getElementById("reset-csv-btn").addEventListener("click", async () => {
-      const res = await fetch("/api/reset-dataset", { method: "POST" });
-      state.boot = await res.json();
-      state.edaData = null;
-      renderSidebarHealth();
-      renderCurrentView();
-      openInspector("provenance", "PROVENANCE GATE", null);
+    resetBtn.addEventListener("click", async () => {
+      resetBtn.disabled = true;
+      try {
+        const res = await fetch("/api/reset-dataset", { method: "POST" });
+        applyDatasetBootstrap(await res.json());
+      } finally {
+        resetBtn.disabled = false;
+      }
     });
   }
 
