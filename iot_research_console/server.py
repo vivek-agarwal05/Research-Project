@@ -24,6 +24,7 @@ from analysis_engine import (
     compute_dataset_meta,
     compute_eda_payload,
     compute_signal_and_protocol_audit,
+    evaluate_holdout_predictions,
     get_feature_policy_dicts,
     load_default_datasets,
     load_ton_iot_dataset,
@@ -118,14 +119,23 @@ def _build_custom_provenance_diff(
     ]
 
 
+_INIT_TON_DF, _INIT_TON_SUITES = _get_ton_bundle()
+_INIT_TON_RES = _INIT_TON_SUITES["engineered_f05"]
+_INIT_TON_TOP = max(_INIT_TON_RES["stratified"], key=lambda r: (r["Precision"], r["ROC_AUC"]))
+
 _ACTIVE_STATE: dict[str, Any] = {
-    "df": _DEFAULT_DF,
-    "dataset_key": "default_kaggle",
-    "dataset_name": "iot_traffic_data.csv (workspace default)",
+    "df": _INIT_TON_DF,
+    "dataset_key": "ton_iot",
+    "dataset_name": "UNSW TON_IoT (20k Precision Suite)",
     "is_custom": False,
-    "eval_config": {"engineer_features": False, "precision_mode": "default"},
-    "results": _DEFAULT_RESULTS,
-    "audit_log": _default_audit_log(),
+    "eval_config": {"engineer_features": True, "precision_mode": "f05_precision"},
+    "results": _INIT_TON_RES,
+    "last_predictions_df": None,
+    "audit_log": _ton_audit_log(
+        "Engineered + F0.5 Threshold Tuning",
+        float(_INIT_TON_TOP["Precision"]),
+        str(_INIT_TON_TOP["Model"]),
+    ),
 }
 
 
@@ -142,6 +152,15 @@ class AblationRequest(BaseModel):
 
 class SelectDatasetRequest(BaseModel):
     dataset_key: str
+
+
+class PredictSampleRequest(BaseModel):
+    model_name: str = "Voting Ensemble"
+    split: str = "stratified"
+    filter_mode: str = "mixed"
+    limit: int = 24
+    engineer_features: bool | None = None
+    precision_mode: str | None = None
 
 
 async def _parse_uploaded_csv(file: UploadFile) -> tuple[pd.DataFrame, str]:
@@ -191,6 +210,25 @@ def get_bootstrap() -> dict[str, Any]:
         "findings_limitations": FINDINGS_AND_LIMITATIONS,
         "references": REFERENCES,
         "dataset_meta": meta,
+        "contrast_summary": {
+            "kaggle": {
+                "rows": 10000,
+                "sig_features": "0 / 8 (p < 0.05)",
+                "spearman_rho": -0.0043,
+                "best_model": "Random Forest",
+                "precision": 0.4919,
+                "roc_auc": 0.5015,
+            },
+            "ton_iot": {
+                "rows": 20000,
+                "sig_features": "15 / 15 (p < 0.05)",
+                "spearman_rho": 0.6869,
+                "best_model": "Voting Ensemble (τ=0.80)",
+                "precision": float(_INIT_TON_TOP["Precision"]),
+                "roc_auc": float(_INIT_TON_TOP["ROC_AUC"]),
+                "pr_auc": float(_INIT_TON_TOP["PR_AUC"]),
+            },
+        },
         "eda": eda,
         "signal_audit": signal_audit,
         "verification": verification,
@@ -277,6 +315,7 @@ def select_dataset(req: SelectDatasetRequest) -> dict[str, Any]:
         _ACTIVE_STATE["is_custom"] = False
         _ACTIVE_STATE["eval_config"] = {"engineer_features": True, "precision_mode": "f05_precision"}
         _ACTIVE_STATE["results"] = _CACHE_DEFAULT_PREC
+        _ACTIVE_STATE["last_predictions_df"] = None
         top_row = max(_CACHE_DEFAULT_PREC["stratified"], key=lambda r: r["Precision"])
         _ACTIVE_STATE["audit_log"] = [
             {
@@ -305,6 +344,7 @@ def select_dataset(req: SelectDatasetRequest) -> dict[str, Any]:
             else {"engineer_features": False, "precision_mode": "default"}
         )
         _ACTIVE_STATE["results"] = results
+        _ACTIVE_STATE["last_predictions_df"] = None
         _ACTIVE_STATE["audit_log"] = _ton_audit_log(
             "Engineered + F0.5 Threshold Tuning" if key == "ton_iot" else "Raw Core Flows (τ=0.50)",
             float(top_row["Precision"]),
@@ -312,6 +352,64 @@ def select_dataset(req: SelectDatasetRequest) -> dict[str, Any]:
         )
         return get_bootstrap()
     raise HTTPException(status_code=400, detail=f"Unsupported built-in dataset_key: {key}")
+
+
+@app.post("/api/predict-sample")
+def predict_sample(req: PredictSampleRequest) -> dict[str, Any]:
+    df: pd.DataFrame = _ACTIVE_STATE["df"]
+    cfg = _ACTIVE_STATE.get("eval_config", {"engineer_features": False, "precision_mode": "default"})
+    use_eng = bool(cfg["engineer_features"]) if req.engineer_features is None else req.engineer_features
+    use_pmode = str(cfg["precision_mode"]) if req.precision_mode is None else req.precision_mode
+    try:
+        payload, pred_df = evaluate_holdout_predictions(
+            df,
+            model_name=req.model_name,
+            split=req.split,
+            engineer_features=use_eng,
+            precision_mode=use_pmode,
+            filter_mode=req.filter_mode,
+            limit=max(5, min(60, req.limit)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    _ACTIVE_STATE["last_predictions_df"] = pred_df
+    _ACTIVE_STATE["audit_log"].insert(
+        0,
+        {
+            "ts": "INFER",
+            "level": "INFO",
+            "source": "live_inference",
+            "msg": f"Scored n={payload['n_test']:,} held-out test flows ({req.model_name}, τ={payload['threshold']:.2f}): Prec {payload['metrics']['Precision']:.4f} | FP={payload['fp']} FN={payload['fn']}",
+        },
+    )
+    return {**payload, "audit_log": _ACTIVE_STATE["audit_log"][:25]}
+
+
+@app.get("/api/export-predictions")
+def export_predictions() -> Response:
+    pred_df: pd.DataFrame | None = _ACTIVE_STATE.get("last_predictions_df")
+    if pred_df is None:
+        df: pd.DataFrame = _ACTIVE_STATE["df"]
+        cfg = _ACTIVE_STATE.get("eval_config", {"engineer_features": False, "precision_mode": "default"})
+        dataset_key = _ACTIVE_STATE.get("dataset_key", "ton_iot")
+        model = "Voting Ensemble" if dataset_key == "ton_iot" else "Random Forest"
+        _, pred_df = evaluate_holdout_predictions(
+            df,
+            model_name=model,
+            split="stratified",
+            engineer_features=bool(cfg["engineer_features"]),
+            precision_mode=str(cfg["precision_mode"]),
+        )
+        _ACTIVE_STATE["last_predictions_df"] = pred_df
+
+    dataset_key = _ACTIVE_STATE.get("dataset_key", "ton_iot")
+    csv_text = pred_df.to_csv(index=False)
+    return Response(
+        content=csv_text,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="heldout_predictions_{dataset_key}.csv"'},
+    )
 
 
 @app.get("/api/export-best-results")
@@ -470,6 +568,7 @@ async def upload_dataset(
     _ACTIVE_STATE["is_custom"] = True
     _ACTIVE_STATE["eval_config"] = {"engineer_features": True, "precision_mode": "f05_precision"}
     _ACTIVE_STATE["results"] = new_results
+    _ACTIVE_STATE["last_predictions_df"] = None
     _ACTIVE_STATE["audit_log"] = [
         {"ts": "UPLOAD", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded custom dataset {filename} ({len(df):,} × {df.shape[1]}, {len(active_feats)} active features)"},
         {"ts": "EVAL", "level": "INFO", "source": "model_runner", "msg": f"Trained Precision Suite (Engineered + F0.5 threshold): Top Precision {top_strat['Precision']:.4f} / AUC {top_strat['ROC_AUC']:.4f} ({top_strat['Model']})"},
@@ -488,5 +587,6 @@ def reset_dataset() -> dict[str, Any]:
     _ACTIVE_STATE["is_custom"] = False
     _ACTIVE_STATE["eval_config"] = {"engineer_features": False, "precision_mode": "default"}
     _ACTIVE_STATE["results"] = _DEFAULT_RESULTS
+    _ACTIVE_STATE["last_predictions_df"] = None
     _ACTIVE_STATE["audit_log"] = _default_audit_log()
     return get_bootstrap()

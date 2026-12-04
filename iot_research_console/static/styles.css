@@ -944,6 +944,40 @@ kbd,
 .delta-neg { color: var(--red); font-weight: 600; }
 .delta-flat { color: var(--ink-muted); }
 
+.contrast-banner {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.85rem;
+  margin-block-end: 1rem;
+}
+
+.contrast-card {
+  padding: 0.9rem 1rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  display: grid;
+  gap: 0.45rem;
+}
+
+.contrast-card.is-active {
+  border-color: var(--lime);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--lime) 45%, transparent);
+}
+
+.contrast-metric {
+  font-family: var(--font-mono);
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.contrast-sub {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  line-height: 1.45;
+}
+
 /* Native Modal Dialog for External CSV Column Mapping */
 .map-dialog {
   max-inline-size: min(760px, 94vw);

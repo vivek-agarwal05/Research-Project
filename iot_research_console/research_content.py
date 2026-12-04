@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 PAPER_META = {
-    "title": "Baseline Machine-Learning Evaluation of Labelled Smart-Home IoT Traffic",
-    "short_title": "Smart-Home IoT Traffic Audit",
-    "status": "WIP · Labels Unverified",
+    "title": "Auditing Synthetic Baseline Limitations and Optimizing Precision in IoT Traffic Classification: A Contrastive Study with UNSW TON_IoT",
+    "short_title": "IoT Traffic Audit & TON_IoT Precision Suite",
+    "status": "Contrastive Study · UNSW TON_IoT Verified",
     "authors": [
         "1st: Charu Matta",
         "2nd: Vivek Agarwal",

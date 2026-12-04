@@ -156,10 +156,20 @@ class AnalysisEngineTests(unittest.TestCase):
 
 class ServerEndpointTests(unittest.TestCase):
     def tearDown(self) -> None:
-        server.reset_dataset()
+        server.select_dataset(server.SelectDatasetRequest(dataset_key="ton_iot"))
 
     def test_bootstrap_eda_and_confusion_matrix(self) -> None:
-        boot = server.get_bootstrap()
+        ton_init = server.get_bootstrap()
+        self.assertEqual(ton_init["dataset_meta"]["dataset_key"], "ton_iot")
+        self.assertEqual(ton_init["dataset_meta"]["rows"], 20000)
+        self.assertEqual(len(ton_init["signal_audit"]["feature_tests"]), 15)
+        self.assertIn("contrast_summary", ton_init)
+        self.assertEqual(
+            (ton_init["confusion_matrix"]["tn"], ton_init["confusion_matrix"]["fp"], ton_init["confusion_matrix"]["fn"], ton_init["confusion_matrix"]["tp"]),
+            (946, 2, 12, 3040),
+        )
+
+        boot = server.reset_dataset()
         self.assertEqual(boot["dataset_meta"]["rows"], 10000)
         self.assertEqual(boot["verification"]["summary"]["total"], 18)
         self.assertEqual(len(boot["signal_audit"]["feature_tests"]), 8)
@@ -225,6 +235,24 @@ class ServerEndpointTests(unittest.TestCase):
         rst = server.select_dataset(server.SelectDatasetRequest(dataset_key="default_kaggle"))
         self.assertEqual(rst["dataset_meta"]["dataset_key"], "default_kaggle")
         self.assertEqual(rst["dataset_meta"]["rows"], 10000)
+
+    def test_live_predict_sample_and_export(self) -> None:
+        server.select_dataset(server.SelectDatasetRequest(dataset_key="ton_iot"))
+        pred = server.predict_sample(
+            server.PredictSampleRequest(
+                model_name="Voting Ensemble",
+                filter_mode="errors",
+                limit=20,
+            )
+        )
+        self.assertEqual(pred["n_test"], 4000)
+        self.assertEqual((pred["tn"], pred["fp"], pred["fn"], pred["tp"]), (946, 2, 12, 3040))
+        self.assertEqual(len(pred["sample_rows"]), 14)
+        self.assertTrue(all(r["Verdict"] in {"FP", "FN"} for r in pred["sample_rows"]))
+
+        exp = server.export_predictions()
+        lines = exp.body.decode("utf-8").strip().splitlines()
+        self.assertEqual(len(lines), 4001)
 
 
 if __name__ == "__main__":

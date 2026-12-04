@@ -27,9 +27,9 @@
           <span class="brand-mark" aria-hidden="true">▣</span>
           <span class="brand-name">IOT·AUDIT</span>
         </div>
-        <span class="env-pill" id="env-status-pill" title="Ongoing research: labels & provenance unverified">
-          <span class="status-dot dot-warn" aria-hidden="true"></span>
-          <span id="dataset-badge-text">WIP · Labels Unverified</span>
+        <span class="env-pill" id="env-status-pill" title="Active research benchmark status">
+          <span class="status-dot dot-pass" aria-hidden="true"></span>
+          <span id="dataset-badge-text">UNSW TON_IoT · Precision Suite</span>
         </span>
       </div>
 
@@ -49,10 +49,10 @@
       <div class="topbar-right">
         <label for="dataset-selector" class="visually-hidden">Select benchmark dataset and model suite</label>
         <select id="dataset-selector" class="top-select" title="Switch built-in benchmark dataset or evaluation suite">
+          <option value="ton_iot" selected>UNSW TON_IoT (20k Precision Suite)</option>
+          <option value="ton_iot_raw">UNSW TON_IoT (20k Raw Core)</option>
           <option value="default_kaggle">Kaggle IoT CSV (10k Baseline)</option>
           <option value="default_kaggle_precision">Kaggle CSV (+ Precision Suite)</option>
-          <option value="ton_iot">UNSW TON_IoT (20k Precision Suite)</option>
-          <option value="ton_iot_raw">UNSW TON_IoT (20k Raw Core)</option>
         </select>
         <input type="file" id="csv-file-input" accept=".csv,.gz" hidden>
         <button type="button" class="top-btn" id="upload-csv-btn" title="Upload a new .csv or .csv.gz dataset">

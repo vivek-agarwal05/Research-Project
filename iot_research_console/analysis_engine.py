@@ -1275,14 +1275,14 @@ def run_verification_checks(df: pd.DataFrame, signal_audit: dict[str, Any] | Non
     return {"summary": summary, "checks": checks}
 
 
-def compute_confusion_details(
+def _fit_evaluate_holdout(
     df: pd.DataFrame,
-    model_name: str = "Random Forest",
-    split: str = "stratified",
-    engineer_features: bool = False,
-    precision_mode: str = "default",
-) -> dict[str, Any]:
-    """Compute exact 2x2 confusion matrix and per-class metrics for a selected model and split."""
+    model_name: str,
+    split: str,
+    engineer_features: bool,
+    precision_mode: str,
+) -> tuple[pd.DataFrame, pd.Series, np.ndarray, np.ndarray, float]:
+    """Fit pipeline on training split, tune optional validation threshold, and score held-out test split."""
     work = df
     active_feats, active_cat, active_num = _active_columns(work)
     if not active_feats:
@@ -1292,7 +1292,21 @@ def compute_confusion_details(
         active_feats = active_cat + active_num
 
     if split == "temporal":
-        X_train, X_test, y_train, y_test, _ = _temporal_split(work, active_feats)
+        if "Timestamp" not in work.columns:
+            raise ValueError("Chronological split requires a 'Timestamp' column.")
+        work_ts = work.copy()
+        work_ts["_ts"] = pd.to_datetime(work_ts["Timestamp"], errors="coerce")
+        if work_ts["_ts"].isna().any():
+            raise ValueError("Chronological split failed: unparseable Timestamp rows.")
+        work_ts = work_ts.sort_values("_ts", kind="mergesort").reset_index(drop=True)
+        cut = int(len(work_ts) * (1.0 - TEST_SIZE))
+        if cut <= 0 or cut >= len(work_ts):
+            raise ValueError("Dataset too small for 80/20 split.")
+        X_train = work_ts.loc[: cut - 1, active_feats]
+        X_test = work_ts.loc[cut:, active_feats]
+        y_train = work_ts.loc[: cut - 1, TARGET_COL].astype(int)
+        y_test = work_ts.loc[cut:, TARGET_COL].astype(int)
+        test_origin = work_ts.iloc[cut:].drop(columns=["_ts"])
         n_trees, lr_iter = 100, 2000
     else:
         X = work[active_feats]
@@ -1300,6 +1314,7 @@ def compute_confusion_details(
         X_train, X_test, y_train, y_test = train_test_split(
             X, y, test_size=TEST_SIZE, stratify=y, random_state=RANDOM_STATE
         )
+        test_origin = work.loc[X_test.index]
         n_trees, lr_iter = 50, 1000
 
     use_dense = model_name in {"HistGradientBoosting", "MLP Neural Net", "Voting Ensemble"}
@@ -1328,6 +1343,21 @@ def compute_confusion_details(
     pipe = _make_pipe(clfs[model_name])
     pipe.fit(X_train, y_train)
     preds, scores = _predict_with_optional_threshold(pipe, X_test, tau)
+    used_tau = tau if tau is not None else 0.5
+    return test_origin, y_test, preds, scores, used_tau
+
+
+def compute_confusion_details(
+    df: pd.DataFrame,
+    model_name: str = "Random Forest",
+    split: str = "stratified",
+    engineer_features: bool = False,
+    precision_mode: str = "default",
+) -> dict[str, Any]:
+    """Compute exact 2x2 confusion matrix and per-class metrics for a selected model and split."""
+    _, y_test, preds, scores, used_tau = _fit_evaluate_holdout(
+        df, model_name, split, engineer_features, precision_mode
+    )
     cm = confusion_matrix(y_test, preds, labels=[0, 1])
     tn, fp, fn, tp = int(cm[0, 0]), int(cm[0, 1]), int(cm[1, 0]), int(cm[1, 1])
 
@@ -1339,11 +1369,78 @@ def compute_confusion_details(
         "fp": fp,
         "fn": fn,
         "tp": tp,
-        "threshold": tau if tau is not None else 0.5,
+        "threshold": used_tau,
         "engineer_features": engineer_features,
         "precision_mode": precision_mode,
         "metrics": _compute_metrics(y_test, preds, scores),
     }
+
+
+def evaluate_holdout_predictions(
+    df: pd.DataFrame,
+    model_name: str = "Voting Ensemble",
+    split: str = "stratified",
+    engineer_features: bool = True,
+    precision_mode: str = "f05_precision",
+    filter_mode: str = "mixed",
+    limit: int = 24,
+) -> tuple[dict[str, Any], pd.DataFrame]:
+    """Run held-out test inference and return summary metrics, curated flow rows, and full prediction frame."""
+    test_origin, y_test, preds, scores, used_tau = _fit_evaluate_holdout(
+        df, model_name, split, engineer_features, precision_mode
+    )
+    cm = confusion_matrix(y_test, preds, labels=[0, 1])
+    tn, fp, fn, tp = int(cm[0, 0]), int(cm[0, 1]), int(cm[1, 0]), int(cm[1, 1])
+
+    display_cols = [
+        c
+        for c in ("Attack_Type", "Device_Type", "Protocol", "Flags", "Activity", "Src_Port", "Dst_Port", "Packet_Size", "Payload", "Duration")
+        if c in test_origin.columns
+    ]
+    out_df = test_origin[display_cols].copy().reset_index(drop=True)
+    y_arr = y_test.to_numpy().astype(int)
+    p_arr = np.asarray(preds, dtype=int)
+    s_arr = np.round(np.asarray(scores, dtype=float), 4)
+    verdicts = [
+        "TP" if (yt == 1 and yp == 1) else "TN" if (yt == 0 and yp == 0) else "FP" if (yt == 0 and yp == 1) else "FN"
+        for yt, yp in zip(y_arr, p_arr)
+    ]
+    out_df["Actual_Label"] = y_arr
+    out_df["Pred_Prob"] = s_arr
+    out_df["Threshold"] = used_tau
+    out_df["Pred_Label"] = p_arr
+    out_df["Verdict"] = verdicts
+
+    if filter_mode == "errors":
+        sub = out_df[out_df["Verdict"].isin(["FP", "FN"])]
+        if sub.empty:
+            sub = out_df.head(limit)
+    elif filter_mode == "benign":
+        sub = out_df[out_df["Actual_Label"] == 0]
+    elif filter_mode == "attacks":
+        sub = out_df[out_df["Actual_Label"] == 1]
+    else:
+        errs = out_df[out_df["Verdict"].isin(["FP", "FN"])].head(8)
+        tps = out_df[out_df["Verdict"] == "TP"].head(max(4, (limit - len(errs)) // 2))
+        tns = out_df[out_df["Verdict"] == "TN"].head(max(4, limit - len(errs) - len(tps)))
+        sub = pd.concat([errs, tps, tns], ignore_index=True)
+
+    payload = {
+        "model": model_name,
+        "split": split,
+        "n_test": int(len(y_test)),
+        "tn": tn,
+        "fp": fp,
+        "fn": fn,
+        "tp": tp,
+        "threshold": used_tau,
+        "engineer_features": engineer_features,
+        "precision_mode": precision_mode,
+        "filter_mode": filter_mode,
+        "metrics": _compute_metrics(y_test, preds, scores),
+        "sample_rows": sub.head(limit).fillna("MISSING").to_dict(orient="records"),
+    }
+    return payload, out_df
 
 
 def _bucket_ports(series: pd.Series) -> pd.Series:

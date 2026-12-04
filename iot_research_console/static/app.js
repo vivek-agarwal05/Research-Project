@@ -6,7 +6,7 @@
     view: "overview",
     overviewSplit: "stratified",
     resultsSplit: "stratified",
-    resultsMetric: "ROC_AUC",
+    resultsMetric: "Precision",
     overviewFilter: "",
     auditStatusFilter: "ALL",
     policyRoleFilter: "ALL",
@@ -14,8 +14,52 @@
     edaData: null,
     ablationHistory: [],
     lastAblation: null,
+    lastPrediction: null,
     inspector: { mode: "provenance", payload: null },
   };
+
+  function openDefaultInspector(bootData) {
+    const key = bootData.dataset_meta && bootData.dataset_meta.dataset_key;
+    if (key === "ton_iot" && bootData.confusion_matrix && Array.isArray(bootData.results && bootData.results.stratified)) {
+      const topRow = bootData.results.stratified.find((r) => r.Model === bootData.confusion_matrix.model) || bootData.results.stratified[0];
+      if (topRow) {
+        openInspector("model", "BEST PRECISION MODEL", { row: topRow, cm: bootData.confusion_matrix, split: "stratified" });
+        return;
+      }
+    }
+    openInspector("provenance", "PROVENANCE GATE", null);
+  }
+
+  function applyDatasetBootstrap(bootData) {
+    state.boot = bootData;
+    state.edaData = null;
+    state.edaFilters = { device: "All", protocol: "All", activity: "All", flags: "All" };
+    state.lastAblation = null;
+    state.ablationHistory = [];
+    state.lastPrediction = null;
+    renderSidebarHealth();
+    renderCurrentView();
+    openDefaultInspector(bootData);
+  }
+
+  async function switchDataset(nextKey) {
+    const sel = document.getElementById("dataset-selector");
+    if (sel) sel.disabled = true;
+    try {
+      const res = await fetch("/api/select-dataset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dataset_key: nextKey }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to switch dataset");
+      applyDatasetBootstrap(data);
+    } catch (err) {
+      alert(`Dataset switch failed: ${err.message || err}`);
+    } finally {
+      if (sel) sel.disabled = false;
+    }
+  }
 
   function esc(val) {
     return String(val ?? "")
@@ -329,7 +373,6 @@
     const bestBase = results.stratified.reduce((a, b) => (b.ROC_AUC > a.ROC_AUC ? b : a), results.stratified[0]);
     const bestPrec = results.stratified.reduce((a, b) => (b.Precision > a.Precision ? b : a), results.stratified[0]);
     const bestCv = results.cv5.reduce((a, b) => (b.Accuracy > a.Accuracy ? b : a), results.cv5[0]);
-    const flagsPct = (eda.anomalies.flags_missing / Math.max(1, eda.total_rows)) * 100;
     const attackCount = (eda.attack_types || []).length;
     const devDelta =
       dataset_meta.device_count > 0
@@ -380,14 +423,47 @@
       },
     ];
 
+    const cs = state.boot.contrast_summary || {
+      kaggle: { rows: 10000, sig_features: "0 / 8 (p < 0.05)", spearman_rho: -0.0043, best_model: "Random Forest", precision: 0.4919, roc_auc: 0.5015 },
+      ton_iot: { rows: 20000, sig_features: "15 / 15 (p < 0.05)", spearman_rho: 0.6869, best_model: "Voting Ensemble (τ=0.80)", precision: 0.9993, roc_auc: 0.9999, pr_auc: 1.0 },
+    };
+    const activeKey = dataset_meta.dataset_key || "ton_iot";
+
     host.innerHTML = `
       <div class="view-header">
         <div>
-          <p class="view-kicker">ONGOING RESEARCH AUDIT · UPES DEHRADUN</p>
+          <p class="view-kicker">CONTRASTIVE IOT TRAFFIC AUDIT &amp; PRECISION ENGINE · UPES DEHRADUN</p>
           <h1 class="view-title">${esc(paper.title)}</h1>
           <p class="view-sub">${esc(paper.authors.join(" · "))}</p>
         </div>
       </div>
+
+      <section class="contrast-banner" aria-label="Before and after Precision comparison">
+        <article class="contrast-card ${activeKey.startsWith("default_kaggle") ? "is-active" : ""}">
+          <div class="card-head">
+            <h2 class="card-title">Before · Unverified Kaggle CSV</h2>
+            ${statusPill("WARN")}
+          </div>
+          <div class="contrast-metric" style="color:var(--amber);">${Number(cs.kaggle.precision).toFixed(4)} Precision</div>
+          <p class="contrast-sub">${cs.kaggle.rows.toLocaleString()} rows · ${esc(cs.kaggle.sig_features)} · Spearman ρ=${cs.kaggle.spearman_rho} · ROC-AUC ${Number(cs.kaggle.roc_auc).toFixed(4)} (${esc(cs.kaggle.best_model)}). Even with F0.5 tuning &amp; engineered ratios, Precision stays ~0.49.</p>
+          <div class="btn-row">
+            <button type="button" class="btn-secondary" data-qswitch="default_kaggle">Load Kaggle Baseline</button>
+            <button type="button" class="btn-secondary" data-qswitch="default_kaggle_precision">Test + Precision Suite</button>
+          </div>
+        </article>
+        <article class="contrast-card ${activeKey.startsWith("ton_iot") ? "is-active" : ""}">
+          <div class="card-head">
+            <h2 class="card-title">After · UNSW TON_IoT + Precision Suite</h2>
+            ${statusPill("PASS")}
+          </div>
+          <div class="contrast-metric" style="color:var(--green);">${Number(cs.ton_iot.precision).toFixed(4)} Precision (+${((cs.ton_iot.precision - cs.kaggle.precision) * 100).toFixed(2)} pp)</div>
+          <p class="contrast-sub">${cs.ton_iot.rows.toLocaleString()} stratified flows · ${esc(cs.ton_iot.sig_features)} · Spearman ρ=+${cs.ton_iot.spearman_rho} · ROC-AUC ${Number(cs.ton_iot.roc_auc).toFixed(4)} · ${esc(cs.ton_iot.best_model)} cuts FPs to 2/948 benign flows.</p>
+          <div class="btn-row">
+            <button type="button" class="btn-primary" data-qswitch="ton_iot">Use UNSW TON_IoT Suite</button>
+            <button type="button" class="btn-secondary" id="jump-live-infer">Score Held-Out Flows →</button>
+          </div>
+        </article>
+      </section>
 
       <section class="kpi-row" aria-label="Key project metrics">
         ${kpis
@@ -479,12 +555,20 @@
 
     host.querySelectorAll("tbody tr[data-model]").forEach((tr) => {
       tr.addEventListener("click", () => {
-        host.querySelectorAll("tbody tr").forEach((r) => r.classList.remove("is-selected"));
+        host.querySelectorAll("tbody tr").forEach((x) => x.classList.remove("is-selected"));
         tr.classList.add("is-selected");
         const modelRow = filteredRows.find((x) => x.Model === tr.dataset.model);
         if (modelRow) inspectModelRow(modelRow, state.overviewSplit);
       });
     });
+
+    host.querySelectorAll("[data-qswitch]").forEach((btn) => {
+      btn.addEventListener("click", () => switchDataset(btn.dataset.qswitch));
+    });
+    const jumpInfer = document.getElementById("jump-live-infer");
+    if (jumpInfer) {
+      jumpInfer.addEventListener("click", () => setView("results"));
+    }
   }
 
   function renderProblem(host) {
@@ -910,10 +994,54 @@
               : `<tr><td colspan="8" class="view-sub">No results available for this split (chronological evaluation requires valid Timestamp values).</td></tr>`}
           </tbody>
         </table>
-      </div>`;
+      </div>
 
-    // SVG Bar chart with dynamic Y-axis scale and 0.50 chance baseline
+      <article class="card mt-md">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Live Held-Out Test Inference &amp; Best Output Generator</h2>
+            <p class="view-sub">Fit the active feature engineering + F0.5 threshold pipeline on training flows only and score unseen held-out test records.</p>
+          </div>
+          <a class="btn-secondary" href="/api/export-predictions" download>Download All Test Predictions CSV</a>
+        </div>
+        <form id="live-infer-form" class="form-grid mt-md">
+          <div class="field-group">
+            <label for="inf-model">Trained Model</label>
+            <select id="inf-model">
+              ${(rows.length ? rows.map((r) => r.Model) : ["Voting Ensemble", "Random Forest", "HistGradientBoosting", "MLP Neural Net", "Logistic Regression"])
+                .map((name) => `<option value="${esc(name)}" ${name === "Voting Ensemble" ? "selected" : ""}>${esc(name)}</option>`)
+                .join("")}
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="inf-filter">Inspection Slice</label>
+            <select id="inf-filter">
+              <option value="mixed">Mixed Sample (TP + TN + Errors)</option>
+              <option value="errors">Misclassifications Only (FP &amp; FN)</option>
+              <option value="attacks">Confirmed Positive Flows (Actual 1)</option>
+              <option value="benign">Confirmed Benign Flows (Actual 0)</option>
+            </select>
+          </div>
+        </form>
+        <div class="btn-row">
+          <button type="button" class="btn-primary" id="run-infer-btn">Run Held-Out Test Inference</button>
+        </div>
+        <div id="infer-status" class="view-sub" role="status" aria-live="polite"></div>
+        <div id="infer-results-host" class="mt-md"></div>
+      </article>`;
+
+    // SVG Bar chart with dynamic Y-axis scale, 0.50 chance baseline, and crisp short labels
     const svgHost = document.getElementById("results-svg-host");
+    const shortNames = {
+      "Logistic Regression": "LR",
+      "Decision Tree": "DT",
+      "Random Forest": "RF",
+      "Extra Trees": "ET",
+      "HistGradientBoosting": "HistGB",
+      "MLP Neural Net": "MLP",
+      "Voting Ensemble": "Voting",
+      "RBF SVM": "SVM",
+    };
     if (!rows.length) {
       svgHost.innerHTML = `<p class="view-sub">No model scores computed for this split.</p>`;
     } else {
@@ -926,7 +1054,7 @@
         0.55,
         ...rows.map((r) => Number(r[m]) + (hasStd ? Number(r[`${m}_std`] || 0) : 0))
       );
-      const yMax = peak <= 0.62 ? 0.65 : peak <= 0.82 ? 0.85 : 1.05;
+      const yMax = peak <= 0.62 ? 0.65 : peak <= 0.82 ? 0.85 : 1.08;
       const ticks =
         yMax <= 0.65
           ? [0, 0.2, 0.4, 0.5, 0.6]
@@ -968,7 +1096,7 @@
           width: barW,
           height: Math.max(2, yToPx(0) - top),
           rx: 4,
-          fill: val >= 0.5 ? "#d4f038" : "#60a5fa",
+          fill: val >= 0.8 ? "#34d399" : val >= 0.5 ? "#d4f038" : "#60a5fa",
         });
         attachTooltip(rect, hasStd ? `${r.Model} · ${m}: ${val.toFixed(4)} ± ${std.toFixed(4)}` : `${r.Model} · ${m}: ${val.toFixed(4)}`);
         svg.appendChild(rect);
@@ -979,11 +1107,80 @@
           svg.appendChild(svgEl("line", { x1: cx, y1: yt, x2: cx, y2: yb, stroke: "#edf2f7", "stroke-width": 1.5 }));
         }
 
-        svg.appendChild(svgEl("text", { x: cx, y: top - 6, "text-anchor": "middle", fill: "#edf2f7", "font-size": 10.5, "font-family": "monospace" }, val.toFixed(4)));
-        svg.appendChild(svgEl("text", { x: cx, y: height - 14, "text-anchor": "middle", fill: "#8a949e", "font-size": 11 }, r.Model));
+        svg.appendChild(svgEl("text", { x: cx, y: top - 6, "text-anchor": "middle", fill: "#edf2f7", "font-size": 10, "font-family": "monospace" }, val.toFixed(4)));
+        svg.appendChild(svgEl("text", { x: cx, y: height - 14, "text-anchor": "middle", fill: "#8a949e", "font-size": 10.5 }, shortNames[r.Model] || r.Model));
       });
       svgHost.appendChild(svg);
     }
+
+    function renderPredictionTable(pred) {
+      const predHost = document.getElementById("infer-results-host");
+      if (!predHost || !pred) return;
+      const mOut = pred.metrics || {};
+      const cols = pred.sample_rows.length ? Object.keys(pred.sample_rows[0]) : [];
+      predHost.innerHTML = `
+        <p class="view-sub"><strong>${esc(pred.model)}</strong> on held-out <code>n = ${pred.n_test.toLocaleString()}</code>: Precision <strong>${Number(mOut.Precision || 0).toFixed(4)}</strong> | Recall ${Number(mOut.Recall || 0).toFixed(4)} | F1 ${Number(mOut.F1 || 0).toFixed(4)} | CM: <code>TN=${pred.tn}, FP=${pred.fp}, FN=${pred.fn}, TP=${pred.tp}</code> (τ=${Number(pred.threshold).toFixed(2)})</p>
+        <div tabindex="0" role="region" aria-labelledby="inf-cap" class="table-wrapper mt-md">
+          <table class="data-table">
+            <caption id="inf-cap">Sample held-out test flow predictions</caption>
+            <thead>
+              <tr>${cols.map((c) => `<th scope="col">${esc(c)}</th>`).join("")}</tr>
+            </thead>
+            <tbody>
+              ${pred.sample_rows
+                .map(
+                  (row) => `
+                <tr>
+                  ${cols
+                    .map((c) => {
+                      const val = row[c];
+                      if (c === "Verdict") {
+                        const cls = val === "TP" || val === "TN" ? "pill-pass" : "pill-warn";
+                        return `<td data-label="${esc(c)}"><span class="pill ${cls}">${esc(val)}</span></td>`;
+                      }
+                      return `<td data-label="${esc(c)}">${esc(val)}</td>`;
+                    })
+                    .join("")}
+                </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>`;
+    }
+
+    if (state.lastPrediction) {
+      renderPredictionTable(state.lastPrediction);
+    }
+
+    document.getElementById("run-infer-btn").addEventListener("click", async () => {
+      const btn = document.getElementById("run-infer-btn");
+      const st = document.getElementById("infer-status");
+      btn.disabled = true;
+      st.textContent = "Training on 80% split and scoring held-out test flows...";
+      try {
+        const res = await fetch("/api/predict-sample", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model_name: document.getElementById("inf-model").value,
+            filter_mode: document.getElementById("inf-filter").value,
+            split: "stratified",
+            limit: 20,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Inference failed");
+        state.lastPrediction = data;
+        state.boot.audit_log = data.audit_log;
+        st.textContent = `Scored n=${data.n_test.toLocaleString()} flows: Precision ${Number(data.metrics.Precision).toFixed(4)} (${data.fp} FP, ${data.fn} FN at τ=${Number(data.threshold).toFixed(2)})`;
+        renderPredictionTable(data);
+      } catch (err) {
+        st.textContent = `Inference error: ${err.message || err}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
 
     host.querySelectorAll("[data-rsplit]").forEach((b) => {
       b.addEventListener("click", () => {
@@ -1686,17 +1883,6 @@
       });
     }
 
-    function applyDatasetBootstrap(bootData) {
-      state.boot = bootData;
-      state.edaData = null;
-      state.edaFilters = { device: "All", protocol: "All", activity: "All", flags: "All" };
-      state.lastAblation = null;
-      state.ablationHistory = [];
-      renderSidebarHealth();
-      renderCurrentView();
-      openInspector("provenance", "PROVENANCE GATE", null);
-    }
-
     function syncBenignSelector() {
       if (!pendingPreview) return;
       const tgtCol = mapLabelSelect.value;
@@ -1827,24 +2013,7 @@
 
     const datasetSelect = document.getElementById("dataset-selector");
     if (datasetSelect) {
-      datasetSelect.addEventListener("change", async () => {
-        const nextKey = datasetSelect.value;
-        datasetSelect.disabled = true;
-        try {
-          const res = await fetch("/api/select-dataset", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ dataset_key: nextKey }),
-          });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.detail || "Failed to switch dataset");
-          applyDatasetBootstrap(data);
-        } catch (err) {
-          alert(`Dataset switch failed: ${err.message || err}`);
-        } finally {
-          datasetSelect.disabled = false;
-        }
-      });
+      datasetSelect.addEventListener("change", () => switchDataset(datasetSelect.value));
     }
 
     resetBtn.addEventListener("click", async () => {
@@ -1864,7 +2033,7 @@
     state.boot = await res.json();
     renderSidebarHealth();
     renderCurrentView();
-    openInspector("provenance", "PROVENANCE GATE", null);
+    openDefaultInspector(state.boot);
   }
 
   init();
