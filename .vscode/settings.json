@@ -1,0 +1,32 @@
+{
+  "latex-workshop.latex.tools": [
+    {
+      "name": "tectonic",
+      "command": "/opt/homebrew/bin/tectonic",
+      "args": [
+        "--synctex",
+        "--keep-logs",
+        "%DOC%.tex"
+      ]
+    }
+  ],
+  "latex-workshop.latex.recipes": [
+    {
+      "name": "tectonic",
+      "tools": [
+        "tectonic"
+      ]
+    }
+  ],
+  "latex-workshop.latex.recipe.default": "tectonic",
+  "latex-workshop.latex.autoBuild.run": "onSave",
+  "latex-workshop.view.pdf.viewer": "tab",
+  "code-runner.executorMap": {
+    "latex": "cd \"$dir\" && /opt/homebrew/bin/tectonic --synctex \"$fileName\"",
+    "tex": "cd \"$dir\" && /opt/homebrew/bin/tectonic --synctex \"$fileName\""
+  },
+  "code-runner.executorMapByGlob": {
+    "*.tex": "cd \"$dir\" && /opt/homebrew/bin/tectonic --synctex \"$fileName\""
+  },
+  "code-runner.runInTerminal": true
+}

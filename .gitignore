@@ -30,6 +30,9 @@ my_*.csv
 reproduced_*.csv
 
 # Local editor
-.vscode/
+.vscode/*
+!.vscode/tasks.json
+!.vscode/settings.json
+!.vscode/extensions.json
 .idea/
 *.swp

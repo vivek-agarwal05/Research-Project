@@ -1,0 +1,77 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build IEEE Paper PDF (Tectonic)",
+      "type": "shell",
+      "options": {
+        "cwd": "${workspaceFolder}/IEEE_Conference_Template (1)"
+      },
+      "command": "./build_paper.sh",
+      "args": [
+        "IEEE_IoT_traffic_full_paper.tex"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Build Active LaTeX File (Tectonic)",
+      "type": "shell",
+      "options": {
+        "cwd": "${fileDirname}"
+      },
+      "command": "${workspaceFolder}/IEEE_Conference_Template (1)/build_paper.sh",
+      "args": [
+        "${file}"
+      ],
+      "group": "build",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Run IoT Research Console",
+      "type": "shell",
+      "options": {
+        "cwd": "${workspaceFolder}/iot_research_console"
+      },
+      "command": ".venv/bin/uvicorn",
+      "args": [
+        "server:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8000"
+      ],
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Run Console Unit Tests",
+      "type": "shell",
+      "options": {
+        "cwd": "${workspaceFolder}/iot_research_console"
+      },
+      "command": ".venv/bin/python",
+      "args": [
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-v"
+      ],
+      "group": "test",
+      "problemMatcher": []
+    }
+  ]
+}
