@@ -19,6 +19,7 @@ from analysis_engine import (
     compute_confusion_details,
     compute_dataset_meta,
     compute_eda_payload,
+    compute_signal_and_protocol_audit,
     get_feature_policy_dicts,
     load_default_datasets,
     run_ablation,
@@ -50,8 +51,9 @@ def _default_audit_log() -> list[dict[str, str]]:
     return [
         {"ts": "INIT", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded default iot_traffic_data.csv ({len(_DEFAULT_DF):,} × {_DEFAULT_DF.shape[1]})"},
         {"ts": "INIT", "level": "INFO", "source": "results_loader", "msg": "Loaded baseline_model_results.csv, 5fold_cv_results.csv, temporal_holdout_results.csv"},
+        {"ts": "INIT", "level": "WARN", "source": "signal_audit", "msg": "0/8 retained features reach p < 0.05 (max MI 0.0055); explains ~0.50 chance baseline"},
+        {"ts": "INIT", "level": "WARN", "source": "physical_audit", "msg": "Detected 3,972/4,968 UDP rows with TCP flags and 4,553 rows with Payload > Packet_Size"},
         {"ts": "INIT", "level": "WARN", "source": "provenance_gate", "msg": "Label (0/1) semantics & capture provenance unverified [Information Required]"},
-        {"ts": "INIT", "level": "WARN", "source": "physical_audit", "msg": "Detected 4,553 rows where Payload > Packet_Size (45.53%) and 2,017 missing Flags (20.17%)"},
     ]
 
 
@@ -98,7 +100,8 @@ def serve_index() -> FileResponse:
 def get_bootstrap() -> dict[str, Any]:
     df: pd.DataFrame = _ACTIVE_STATE["df"]
     is_custom: bool = _ACTIVE_STATE["is_custom"]
-    verification = run_verification_checks(df)
+    signal_audit = compute_signal_and_protocol_audit(df)
+    verification = run_verification_checks(df, signal_audit=signal_audit)
     eda = compute_eda_payload(df)
     rf_cm = get_confusion_matrix(model="Random Forest", split="stratified")
     meta = compute_dataset_meta(df, _ACTIVE_STATE["dataset_name"], is_custom)
@@ -114,6 +117,7 @@ def get_bootstrap() -> dict[str, Any]:
         "references": REFERENCES,
         "dataset_meta": meta,
         "eda": eda,
+        "signal_audit": signal_audit,
         "verification": verification,
         "results": _ACTIVE_STATE["results"],
         "confusion_matrix": rf_cm,
@@ -220,6 +224,7 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
 
     flags_na = int(df["Flags"].isna().sum())
     pay_gt = int((pd.to_numeric(df["Payload"], errors="coerce") > pd.to_numeric(df["Packet_Size"], errors="coerce")).sum())
+    sig_audit = compute_signal_and_protocol_audit(df)
     top_strat = max(new_results["stratified"], key=lambda r: r["ROC_AUC"])
 
     _ACTIVE_STATE["df"] = df
@@ -229,7 +234,8 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
     _ACTIVE_STATE["audit_log"] = [
         {"ts": "UPLOAD", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded custom dataset {filename} ({len(df):,} × {df.shape[1]})"},
         {"ts": "EVAL", "level": "INFO", "source": "model_runner", "msg": f"Recomputed splits: best Stratified ROC-AUC {top_strat['ROC_AUC']:.4f} ({top_strat['Model']})"},
-        {"ts": "AUDIT", "level": "WARN" if (flags_na or pay_gt) else "INFO", "source": "physical_audit", "msg": f"Detected {pay_gt:,} rows with Payload > Packet_Size and {flags_na:,} missing Flags"},
+        {"ts": "SIGNAL", "level": "INFO" if sig_audit["significant_count"] > 0 else "WARN", "source": "signal_audit", "msg": f"{sig_audit['significant_count']}/{sig_audit['total_tested']} features p < 0.05 (max MI {sig_audit['max_mutual_info']:.4f})"},
+        {"ts": "AUDIT", "level": "WARN" if (flags_na or pay_gt or sig_audit["udp_with_tcp_flags"]) else "INFO", "source": "physical_audit", "msg": f"Payload > Pkt_Size: {pay_gt:,} | UDP w/ TCP Flags: {sig_audit['udp_with_tcp_flags']:,} | Missing Flags: {flags_na:,}"},
         {"ts": "GATE", "level": "WARN", "source": "provenance_gate", "msg": "Custom CSV active: confirm label semantics and provenance externally"},
     ]
     return get_bootstrap()

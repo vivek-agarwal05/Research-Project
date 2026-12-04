@@ -73,7 +73,7 @@
 
   function statusPill(status) {
     const s = String(status).toUpperCase();
-    const cls = s === "PASS" || s === "VERIFIED" || s === "SIGNAL" ? "pill-pass" : s === "FAIL" || s === "CRITICAL" ? "pill-fail" : "pill-warn";
+    const cls = s === "PASS" || s === "VERIFIED" || s.startsWith("SIGNAL") ? "pill-pass" : s === "FAIL" || s === "CRITICAL" ? "pill-fail" : "pill-warn";
     return `<span class="pill ${cls}">${esc(status)}</span>`;
   }
 
@@ -694,7 +694,10 @@
       <article class="card mt-md">
         <div class="card-head">
           <h2 class="card-title">Numeric Summary &amp; Anomaly Counters</h2>
-          <span class="pill pill-warn">Payload &gt; Packet_Size: ${eda.anomalies.payload_gt_pkt.toLocaleString()}</span>
+          <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+            <span class="pill ${eda.anomalies.udp_with_tcp_flags > 0 ? "pill-warn" : "pill-pass"}">UDP w/ TCP Flags: ${Number(eda.anomalies.udp_with_tcp_flags || 0).toLocaleString()}</span>
+            <span class="pill ${eda.anomalies.payload_gt_pkt > 0 ? "pill-warn" : "pill-pass"}">Payload &gt; Packet_Size: ${eda.anomalies.payload_gt_pkt.toLocaleString()}</span>
+          </div>
         </div>
         <div tabindex="0" role="region" aria-labelledby="eda-num-cap" class="table-wrapper">
           <table class="data-table">
@@ -950,6 +953,7 @@
 
   function renderAudit(host) {
     const { summary, checks } = state.boot.verification;
+    const sigAudit = state.boot.signal_audit || { feature_tests: [], udp_total: 0, udp_with_tcp_flags: 0, udp_with_tcp_flags_pct: 0, protocol_flags_p: 1, packet_payload_corr: 0, significant_count: 0, total_tested: 0, max_mutual_info: 0 };
     const list =
       state.auditStatusFilter === "ALL"
         ? checks
@@ -960,7 +964,7 @@
         <div>
           <p class="view-kicker">DATASET AUDIT &amp; VERIFICATION SUITE</p>
           <h1 class="view-title">${summary.pass} PASS · ${summary.warn} WARN · ${summary.fail} FAIL</h1>
-          <p class="view-sub">Automated verification across schema, physical consistency, balance, and split isolation.</p>
+          <p class="view-sub">Automated verification across schema, physical consistency, feature-target signal, balance, and split isolation.</p>
         </div>
         <button type="button" class="btn-secondary" id="download-audit-json">Export JSON Report</button>
       </div>
@@ -1000,7 +1004,54 @@
               .join("")}
           </tbody>
         </table>
-      </div>`;
+      </div>
+
+      <article class="card mt-md">
+        <div class="card-head">
+          <h2 class="card-title">Statistical Signal &amp; Physical Protocol Audit</h2>
+          ${statusPill(sigAudit.significant_count > 0 ? "PASS" : "WARN")}
+        </div>
+        <p class="view-sub">
+          Tests whether retained predictors carry statistical association with <code>Label</code> (χ² for categoricals, Mann-Whitney U for numerics, plus Mutual Information) and checks physical protocol integrity.
+        </p>
+        <div class="kv-list">
+          <div class="kv-row"><span class="kv-key">UDP Rows Carrying TCP Flags</span><span class="kv-val">${sigAudit.udp_with_tcp_flags.toLocaleString()} / ${sigAudit.udp_total.toLocaleString()} (${sigAudit.udp_with_tcp_flags_pct.toFixed(2)}%) · Protocol–Flags χ² p = ${sigAudit.protocol_flags_p.toFixed(4)}</span></div>
+          <div class="kv-row"><span class="kv-key">Packet_Size ↔ Payload Correlation</span><span class="kv-val">r = ${sigAudit.packet_payload_corr >= 0 ? "+" : ""}${sigAudit.packet_payload_corr.toFixed(4)}</span></div>
+          <div class="kv-row"><span class="kv-key">Predictors with p &lt; 0.05</span><span class="kv-val">${sigAudit.significant_count} / ${sigAudit.total_tested} · Max Mutual Info = ${sigAudit.max_mutual_info.toFixed(5)} nats</span></div>
+        </div>
+        <div tabindex="0" role="region" aria-labelledby="sig-cap" class="table-wrapper mt-md">
+          <table class="data-table">
+            <caption id="sig-cap">Feature-target statistical independence tests</caption>
+            <thead>
+              <tr>
+                <th scope="col">Feature</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Test</th>
+                <th scope="col" class="num">Statistic</th>
+                <th scope="col" class="num">p-value</th>
+                <th scope="col" class="num">Mutual Info</th>
+                <th scope="col">Verdict</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${sigAudit.feature_tests
+                .map(
+                  (ft) => `
+                <tr>
+                  <th scope="row"><code>${esc(ft.feature)}</code></th>
+                  <td data-label="Kind">${esc(ft.kind)}</td>
+                  <td data-label="Test">${esc(ft.test)}</td>
+                  <td class="num" data-label="Statistic">${Number(ft.statistic).toLocaleString()}</td>
+                  <td class="num" data-label="p-value">${Number(ft.p_value).toFixed(4)}</td>
+                  <td class="num" data-label="Mutual Info">${Number(ft.mutual_info).toFixed(5)}</td>
+                  <td data-label="Verdict">${statusPill(ft.effect)}</td>
+                </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </article>`;
 
     host.querySelectorAll("[data-astat]").forEach((b) => {
       b.addEventListener("click", () => {
@@ -1019,7 +1070,8 @@
     });
 
     document.getElementById("download-audit-json").addEventListener("click", () => {
-      const blob = new Blob([JSON.stringify(state.boot.verification, null, 2)], { type: "application/json" });
+      const report = { ...state.boot.verification, signal_audit: sigAudit };
+      const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;

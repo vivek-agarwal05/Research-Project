@@ -8,8 +8,10 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.stats import chi2_contingency, mannwhitneyu
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
+from sklearn.feature_selection import mutual_info_classif
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -23,7 +25,7 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import GroupKFold, StratifiedKFold, train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
 from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
@@ -402,10 +404,16 @@ def compute_eda_payload(
         ]
 
     payload_gt_pkt = (
-        int((work["Payload"] > work["Packet_Size"]).sum())
+        int((pd.to_numeric(work["Payload"], errors="coerce") > pd.to_numeric(work["Packet_Size"], errors="coerce")).sum())
         if {"Payload", "Packet_Size"}.issubset(work.columns)
         else 0
     )
+    tcp_flag_tokens = {"SYN", "ACK", "FIN", "RST", "PSH", "URG"}
+    udp_with_tcp_flags = 0
+    if {"Protocol", "Flags"}.issubset(work.columns) and n > 0:
+        udp_mask = work["Protocol"].astype(str).str.upper() == "UDP"
+        udp_flags = work.loc[udp_mask, "Flags"].dropna().astype(str).str.upper()
+        udp_with_tcp_flags = int(udp_flags.isin(tcp_flag_tokens).sum())
 
     return {
         "filter_options": {
@@ -426,6 +434,7 @@ def compute_eda_payload(
         "anomalies": {
             "flags_missing": int(work["Flags"].isna().sum()) if "Flags" in work.columns else 0,
             "payload_gt_pkt": payload_gt_pkt,
+            "udp_with_tcp_flags": udp_with_tcp_flags,
             "unique_src_ip": int(work["Src_IP"].nunique()) if "Src_IP" in work.columns else 0,
             "unique_dst_ip": int(work["Dst_IP"].nunique()) if "Dst_IP" in work.columns else 0,
             "duplicates": int(work.drop(columns=["_flags_disp"]).duplicated().sum()),
@@ -434,9 +443,104 @@ def compute_eda_payload(
     }
 
 
-def run_verification_checks(df: pd.DataFrame) -> dict[str, Any]:
-    """Run deterministic dataset audit, quality, and leakage/split verification checks."""
+def compute_signal_and_protocol_audit(df: pd.DataFrame) -> dict[str, Any]:
+    """Run statistical feature-target independence tests and physical protocol consistency audits."""
+    tcp_flag_tokens = {"SYN", "ACK", "FIN", "RST", "PSH", "URG"}
+    udp_total = 0
+    udp_with_tcp_flags = 0
+    proto_flags_chi2 = 0.0
+    proto_flags_p = 1.0
+
+    if {"Protocol", "Flags"}.issubset(df.columns) and len(df) > 0:
+        udp_mask = df["Protocol"].astype(str).str.upper() == "UDP"
+        udp_total = int(udp_mask.sum())
+        udp_flags = df.loc[udp_mask, "Flags"].dropna().astype(str).str.upper()
+        udp_with_tcp_flags = int(udp_flags.isin(tcp_flag_tokens).sum())
+        ct_pf = pd.crosstab(df["Protocol"].fillna("MISSING").astype(str), df["Flags"].fillna("MISSING").astype(str))
+        if ct_pf.shape[0] >= 2 and ct_pf.shape[1] >= 2:
+            c2, pval, _, _ = chi2_contingency(ct_pf)
+            proto_flags_chi2 = round(float(c2), 4)
+            proto_flags_p = round(float(pval), 4)
+
+    packet_payload_corr = 0.0
+    if {"Packet_Size", "Payload"}.issubset(df.columns) and len(df) > 1:
+        p_size = pd.to_numeric(df["Packet_Size"], errors="coerce")
+        p_load = pd.to_numeric(df["Payload"], errors="coerce")
+        raw_corr = p_size.corr(p_load)
+        packet_payload_corr = 0.0 if pd.isna(raw_corr) else round(float(raw_corr), 5)
+
+    feature_tests: list[dict[str, Any]] = []
+    if TARGET_COL in df.columns and df[TARGET_COL].nunique() >= 2:
+        y = df[TARGET_COL].astype(int)
+        for col in CAT_COLS:
+            if col not in df.columns:
+                continue
+            vals = df[col].fillna("MISSING").astype(str)
+            ct = pd.crosstab(vals, y)
+            if ct.shape[0] >= 2 and ct.shape[1] >= 2:
+                stat, p_val, dof, _ = chi2_contingency(ct)
+            else:
+                stat, p_val, dof = 0.0, 1.0, 0
+            enc = OrdinalEncoder().fit_transform(vals.to_frame())
+            mi = float(mutual_info_classif(enc, y, discrete_features=[True], random_state=RANDOM_STATE)[0])
+            feature_tests.append(
+                {
+                    "feature": col,
+                    "kind": "Categorical",
+                    "test": f"Chi-Square (df={int(dof)})",
+                    "statistic": round(float(stat), 4),
+                    "p_value": round(float(p_val), 4),
+                    "mutual_info": round(mi, 5),
+                    "effect": "Signal (p < 0.05)" if p_val < 0.05 else "No Signal",
+                }
+            )
+
+        for col in NUM_COLS:
+            if col not in df.columns:
+                continue
+            s = pd.to_numeric(df[col], errors="coerce")
+            g0 = s[y == 0].dropna()
+            g1 = s[y == 1].dropna()
+            if not g0.empty and not g1.empty:
+                stat, p_val = mannwhitneyu(g0, g1, alternative="two-sided")
+            else:
+                stat, p_val = 0.0, 1.0
+            filled = s.fillna(s.median() if not s.dropna().empty else 0.0)
+            mi = float(mutual_info_classif(filled.to_frame(), y, discrete_features=[False], random_state=RANDOM_STATE)[0])
+            raw_r = s.corr(y)
+            r_val = 0.0 if pd.isna(raw_r) else round(float(raw_r), 4)
+            feature_tests.append(
+                {
+                    "feature": col,
+                    "kind": "Numeric",
+                    "test": f"Mann-Whitney U (r={r_val:+.4f})",
+                    "statistic": round(float(stat), 1),
+                    "p_value": round(float(p_val), 4),
+                    "mutual_info": round(mi, 5),
+                    "effect": "Signal (p < 0.05)" if p_val < 0.05 else "No Signal",
+                }
+            )
+
+    sig_count = sum(1 for ft in feature_tests if ft["p_value"] < 0.05)
+    max_mi = max((ft["mutual_info"] for ft in feature_tests), default=0.0)
+    return {
+        "udp_total": udp_total,
+        "udp_with_tcp_flags": udp_with_tcp_flags,
+        "udp_with_tcp_flags_pct": round((udp_with_tcp_flags / max(1, udp_total)) * 100.0, 2) if udp_total else 0.0,
+        "protocol_flags_chi2": proto_flags_chi2,
+        "protocol_flags_p": proto_flags_p,
+        "packet_payload_corr": packet_payload_corr,
+        "significant_count": sig_count,
+        "total_tested": len(feature_tests),
+        "max_mutual_info": round(float(max_mi), 5),
+        "feature_tests": feature_tests,
+    }
+
+
+def run_verification_checks(df: pd.DataFrame, signal_audit: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run deterministic dataset audit, quality, signal, and leakage/split verification checks."""
     n = len(df)
+    audit = signal_audit if signal_audit is not None else compute_signal_and_protocol_audit(df)
     checks: list[dict[str, Any]] = []
 
     def add(cat: str, name: str, status: str, observed: str, expected: str, detail: str) -> None:
@@ -657,6 +761,55 @@ def run_verification_checks(df: pd.DataFrame) -> dict[str, Any]:
                 "Zero temporal inversion",
                 f"Train Label-1: {ts_df[TARGET_COL].iloc[:cut].mean():.2%} | Test Label-1: {ts_df[TARGET_COL].iloc[cut:].mean():.2%}.",
             )
+
+    if {"Protocol", "Flags"}.issubset(df.columns):
+        u_tot = audit["udp_total"]
+        u_tcp = audit["udp_with_tcp_flags"]
+        u_pct = audit["udp_with_tcp_flags_pct"]
+        add(
+            "Quality",
+            "Protocol vs TCP Flags Consistency",
+            "PASS" if u_tcp == 0 else "WARN",
+            f"{u_tcp:,} / {u_tot:,} UDP ({u_pct:.2f}%)" if u_tot else "0 UDP rows",
+            "0 UDP rows with TCP flags",
+            (
+                "UDP traffic contains zero TCP flag tokens."
+                if u_tcp == 0
+                else f"{u_tcp:,} UDP records carry TCP flags (SYN/ACK/FIN/RST); Protocol-Flags χ² p={audit['protocol_flags_p']:.4f} indicates independent generation."
+            ),
+        )
+
+    if {"Payload", "Packet_Size"}.issubset(df.columns):
+        r_pp = audit["packet_payload_corr"]
+        add(
+            "Quality",
+            "Packet_Size vs Payload Coupling",
+            "PASS" if r_pp >= 0.5 else "WARN",
+            f"r = {r_pp:+.4f}",
+            "Strong positive r (>= 0.50)",
+            (
+                f"Packet_Size and Payload correlate strongly (r={r_pp:+.4f})."
+                if r_pp >= 0.5
+                else f"Near-zero correlation (r={r_pp:+.4f}) between Packet_Size and Payload; consistent with synthetic column sampling."
+            ),
+        )
+
+    if audit["total_tested"] > 0:
+        sig_n = audit["significant_count"]
+        tot_n = audit["total_tested"]
+        max_mi = audit["max_mutual_info"]
+        add(
+            "Signal",
+            "Feature-Label Statistical Signal",
+            "PASS" if sig_n > 0 else "WARN",
+            f"{sig_n}/{tot_n} p < 0.05 (max MI {max_mi:.4f})",
+            "At least 1 feature p < 0.05",
+            (
+                f"{sig_n} of {tot_n} retained predictors show statistically significant association with Label (max MI={max_mi:.5f})."
+                if sig_n > 0
+                else f"0 of {tot_n} features reach p < 0.05 (χ² / Mann-Whitney U; max MI={max_mi:.5f}), explaining ~50% chance baseline."
+            ),
+        )
 
     add(
         "Provenance",
