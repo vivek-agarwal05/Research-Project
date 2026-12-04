@@ -27,7 +27,7 @@ from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
 BASE_DIR = Path(__file__).resolve().parent
-DEFAULT_CSV = BASE_DIR / "iot_traffic_data.csv"
+DEFAULT_CSV = BASE_DIR.parent / "iot_research_console" / "data" / "iot_traffic_data.csv"
 
 FEATURES = [
     "Device_Type",

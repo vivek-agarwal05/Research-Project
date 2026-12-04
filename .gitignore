@@ -24,6 +24,7 @@ __pycache__/
 *.out
 *.synctex.gz
 *.toc
+IEEE_Conference_Template (1)/IEEE_IoT_traffic_full_paper.pdf
 
 # Local generated outputs
 my_*.csv
