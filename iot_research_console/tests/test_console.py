@@ -119,6 +119,40 @@ class AnalysisEngineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ae.run_ablation(no_dev, split_strategy="device_group")
 
+    def test_ton_iot_engineered_precision_and_no_ports(self) -> None:
+        ton = ae.load_ton_iot_dataset()
+        self.assertEqual(len(ton), 20000)
+
+        audit = ae.compute_signal_and_protocol_audit(ton)
+        self.assertEqual(audit["udp_with_tcp_flags"], 0)
+        self.assertEqual(audit["significant_count"], 15)
+        self.assertEqual(audit["total_tested"], 15)
+        self.assertGreater(audit["packet_payload_spearman"], 0.60)
+
+        checks = ae.run_verification_checks(ton, signal_audit=audit)
+        by_name = {c["criterion"]: c["status"] for c in checks["checks"]}
+        self.assertEqual(by_name["Feature-Label Statistical Signal"], "PASS")
+        self.assertEqual(by_name["Packet_Size vs Payload Coupling"], "PASS")
+        self.assertEqual(by_name["Label Semantics & Capture Provenance"], "PASS")
+
+        res = ae.run_ablation(
+            ton,
+            feature_subset="no_ports",
+            engineer_features=True,
+            precision_mode="f05_precision",
+            include_advanced=True,
+        )
+        self.assertNotIn("Src_Port", res["config"]["active_num_cols"])
+        self.assertNotIn("Dst_Port", res["config"]["active_num_cols"])
+        self.assertNotIn("Dst_Port_Bucket", res["config"]["active_cat_cols"])
+        by_model = {r["Model"]: r for r in res["results"]}
+        self.assertIn("HistGradientBoosting", by_model)
+        self.assertIn("MLP Neural Net", by_model)
+        self.assertIn("Voting Ensemble", by_model)
+        self.assertGreater(by_model["Voting Ensemble"]["Precision"], 0.995)
+        self.assertGreater(by_model["Voting Ensemble"]["Threshold"], 0.50)
+        self.assertGreater(by_model["Logistic Regression"]["Precision"], 0.985)
+
 
 class ServerEndpointTests(unittest.TestCase):
     def tearDown(self) -> None:
@@ -176,6 +210,21 @@ class ServerEndpointTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             asyncio.run(server.upload_dataset(UploadFile(filename="bad.csv", file=buf)))
         self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_select_ton_iot_confusion_and_export(self) -> None:
+        ton_boot = server.select_dataset(server.SelectDatasetRequest(dataset_key="ton_iot"))
+        self.assertEqual(ton_boot["dataset_meta"]["dataset_key"], "ton_iot")
+        self.assertEqual(ton_boot["dataset_meta"]["rows"], 20000)
+        self.assertGreater(ton_boot["confusion_matrix"]["metrics"]["Precision"], 0.995)
+
+        csv_resp = server.export_best_results(format="csv")
+        self.assertIn("Voting Ensemble", csv_resp.body.decode("utf-8"))
+        json_resp = server.export_best_results(format="json")
+        self.assertEqual(json.loads(json_resp.body.decode("utf-8"))["dataset_key"], "ton_iot")
+
+        rst = server.select_dataset(server.SelectDatasetRequest(dataset_key="default_kaggle"))
+        self.assertEqual(rst["dataset_meta"]["dataset_key"], "default_kaggle")
+        self.assertEqual(rst["dataset_meta"]["rows"], 10000)
 
 
 if __name__ == "__main__":

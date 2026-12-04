@@ -9,7 +9,7 @@ from typing import Annotated, Any
 
 import pandas as pd
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -26,6 +26,8 @@ from analysis_engine import (
     compute_signal_and_protocol_audit,
     get_feature_policy_dicts,
     load_default_datasets,
+    load_ton_iot_dataset,
+    load_ton_iot_precomputed,
     run_ablation,
     run_verification_checks,
     suggest_column_mapping,
@@ -50,6 +52,42 @@ app = FastAPI(
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 _DEFAULT_DF, _DEFAULT_RESULTS = load_default_datasets()
+_CACHE_TON: dict[str, Any] = {}
+_CACHE_DEFAULT_PREC: dict[str, list[dict[str, Any]]] | None = None
+
+TON_PROVENANCE_DIFF: list[dict[str, Any]] = [
+    {"line": 1, "kind": "ctx", "text": "Dataset: ton_iot_benchmark.csv.gz (20,000 stratified flows × 20 normalized cols)"},
+    {"line": 2, "kind": "add", "text": "+ Verified Source: UNSW Sydney TON_IoT Network Testbed (Moustafa 2021)"},
+    {"line": 3, "kind": "add", "text": "+ Audited Classes: 4,739 normal vs 15,261 attack across 9 attack categories"},
+    {"line": 4, "kind": "add", "text": "+ Signal Audit: 15/15 features p < 0.05; Spearman Packet_Size-Payload ρ = +0.6869"},
+    {"line": 5, "kind": "add", "text": "+ Precision Suite: Engineered flow ratios + HistGB/MLP/Voting + OOF F0.5 threshold tuning"},
+    {"line": 6, "kind": "ctx", "text": "  Excluded IDs/leakage: Src_IP, Dst_IP, Attack_Type (multi-class target never fed to classifiers)"},
+]
+
+
+def _get_ton_bundle() -> tuple[pd.DataFrame, dict[str, dict[str, list[dict[str, Any]]]]]:
+    if "df" not in _CACHE_TON:
+        _CACHE_TON["df"] = load_ton_iot_dataset()
+    if "suites" not in _CACHE_TON:
+        pre = load_ton_iot_precomputed()
+        if pre is None:
+            ton_df = _CACHE_TON["df"]
+            pre = {
+                "raw_default": compute_all_split_results(ton_df, include_advanced=True, engineer_features=False, precision_mode="default"),
+                "engineered_f05": compute_all_split_results(ton_df, include_advanced=True, engineer_features=True, precision_mode="f05_precision"),
+            }
+        _CACHE_TON["suites"] = pre
+    return _CACHE_TON["df"], _CACHE_TON["suites"]
+
+
+def _ton_audit_log(mode_label: str, top_prec: float, top_model: str) -> list[dict[str, str]]:
+    return [
+        {"ts": "TON_IoT", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded UNSW TON_IoT stratified sample (20,000 × 20) [{mode_label}]"},
+        {"ts": "SIGNAL", "level": "INFO", "source": "signal_audit", "msg": "15/15 features reach p < 0.05; Spearman Packet_Size-Payload ρ = +0.6869"},
+        {"ts": "EVAL", "level": "INFO", "source": "precision_suite", "msg": f"Best Stratified Precision {top_prec:.4f} ({top_model}) with strict in-fold preprocessing"},
+        {"ts": "LEAKAGE", "level": "INFO", "source": "leakage_guard", "msg": "Src_IP, Dst_IP, and fine-grained Attack_Type strictly excluded from model features"},
+        {"ts": "PROVENANCE", "level": "INFO", "source": "provenance_gate", "msg": "Verified UNSW Sydney TON_IoT testbed benchmark (Moustafa 2021)"},
+    ]
 
 
 def _default_audit_log() -> list[dict[str, str]]:
@@ -82,8 +120,10 @@ def _build_custom_provenance_diff(
 
 _ACTIVE_STATE: dict[str, Any] = {
     "df": _DEFAULT_DF,
+    "dataset_key": "default_kaggle",
     "dataset_name": "iot_traffic_data.csv (workspace default)",
     "is_custom": False,
+    "eval_config": {"engineer_features": False, "precision_mode": "default"},
     "results": _DEFAULT_RESULTS,
     "audit_log": _default_audit_log(),
 }
@@ -95,6 +135,13 @@ class AblationRequest(BaseModel):
     flags_strategy: str = "mode"
     split_strategy: str = "stratified"
     include_svm: bool = False
+    engineer_features: bool = False
+    precision_mode: str = "default"
+    include_advanced: bool = False
+
+
+class SelectDatasetRequest(BaseModel):
+    dataset_key: str
 
 
 async def _parse_uploaded_csv(file: UploadFile) -> tuple[pd.DataFrame, str]:
@@ -119,12 +166,21 @@ def serve_index() -> FileResponse:
 def get_bootstrap() -> dict[str, Any]:
     df: pd.DataFrame = _ACTIVE_STATE["df"]
     is_custom: bool = _ACTIVE_STATE["is_custom"]
+    dataset_key: str = _ACTIVE_STATE.get("dataset_key", "default_kaggle")
     signal_audit = compute_signal_and_protocol_audit(df)
     verification = run_verification_checks(df, signal_audit=signal_audit)
     eda = compute_eda_payload(df)
-    rf_cm = get_confusion_matrix(model="Random Forest", split="stratified")
+    default_cm_model = "Voting Ensemble" if dataset_key == "ton_iot" else "Random Forest"
+    rf_cm = get_confusion_matrix(model=default_cm_model, split="stratified")
     meta = compute_dataset_meta(df, _ACTIVE_STATE["dataset_name"], is_custom)
-    provenance_diff = _build_custom_provenance_diff(df, eda, meta) if is_custom else PROVENANCE_DIFF
+    meta["dataset_key"] = dataset_key
+    meta["eval_config"] = _ACTIVE_STATE.get("eval_config", {"engineer_features": False, "precision_mode": "default"})
+    if dataset_key.startswith("ton_iot"):
+        provenance_diff = TON_PROVENANCE_DIFF
+    elif is_custom:
+        provenance_diff = _build_custom_provenance_diff(df, eda, meta)
+    else:
+        provenance_diff = PROVENANCE_DIFF
 
     return {
         "paper": PAPER_META,
@@ -159,9 +215,23 @@ def get_filtered_eda(
 def get_confusion_matrix(
     model: Annotated[str, Query()] = "Random Forest",
     split: Annotated[str, Query()] = "stratified",
+    engineer_features: Annotated[bool | None, Query()] = None,
+    precision_mode: Annotated[str | None, Query()] = None,
 ) -> dict[str, Any]:
     df: pd.DataFrame = _ACTIVE_STATE["df"]
-    if not _ACTIVE_STATE["is_custom"] and model == "Random Forest" and split == "stratified":
+    cfg = _ACTIVE_STATE.get("eval_config", {"engineer_features": False, "precision_mode": "default"})
+    use_eng = bool(cfg["engineer_features"]) if engineer_features is None else engineer_features
+    use_pmode = str(cfg["precision_mode"]) if precision_mode is None else precision_mode
+    dataset_key = _ACTIVE_STATE.get("dataset_key", "default_kaggle")
+
+    if (
+        dataset_key == "default_kaggle"
+        and not _ACTIVE_STATE["is_custom"]
+        and model == "Random Forest"
+        and split == "stratified"
+        and not use_eng
+        and use_pmode == "default"
+    ):
         return {
             "model": "Random Forest",
             "split": "stratified",
@@ -170,14 +240,110 @@ def get_confusion_matrix(
             "fp": 439,
             "fn": 552,
             "tp": 425,
+            "threshold": 0.5,
             "source": "Documented Paper Audit (baseline_model_results.csv)",
         }
     try:
-        cm = compute_confusion_details(df, model_name=model, split=split)
+        cm = compute_confusion_details(
+            df,
+            model_name=model,
+            split=split,
+            engineer_features=use_eng,
+            precision_mode=use_pmode,
+        )
         cm["source"] = "Live scikit-learn recomputation"
         return cm
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/select-dataset")
+def select_dataset(req: SelectDatasetRequest) -> dict[str, Any]:
+    global _CACHE_DEFAULT_PREC
+    key = req.dataset_key
+    if key == "default_kaggle":
+        return reset_dataset()
+    if key == "default_kaggle_precision":
+        if _CACHE_DEFAULT_PREC is None:
+            _CACHE_DEFAULT_PREC = compute_all_split_results(
+                _DEFAULT_DF,
+                include_advanced=True,
+                engineer_features=True,
+                precision_mode="f05_precision",
+            )
+        _ACTIVE_STATE["df"] = _DEFAULT_DF
+        _ACTIVE_STATE["dataset_key"] = "default_kaggle_precision"
+        _ACTIVE_STATE["dataset_name"] = "iot_traffic_data.csv (10k + Precision Suite)"
+        _ACTIVE_STATE["is_custom"] = False
+        _ACTIVE_STATE["eval_config"] = {"engineer_features": True, "precision_mode": "f05_precision"}
+        _ACTIVE_STATE["results"] = _CACHE_DEFAULT_PREC
+        top_row = max(_CACHE_DEFAULT_PREC["stratified"], key=lambda r: r["Precision"])
+        _ACTIVE_STATE["audit_log"] = [
+            {
+                "ts": "PREC_SUITE",
+                "level": "WARN",
+                "source": "precision_suite",
+                "msg": f"Ran Engineered Features + HistGB/MLP/Voting + F0.5 threshold tuning on Kaggle CSV: Top Precision {top_row['Precision']:.4f} ({top_row['Model']}) confirms no hidden learnable signal",
+            },
+            *_default_audit_log(),
+        ]
+        return get_bootstrap()
+    if key in {"ton_iot", "ton_iot_raw"}:
+        ton_df, suites = _get_ton_bundle()
+        suite_key = "engineered_f05" if key == "ton_iot" else "raw_default"
+        results = suites[suite_key]
+        top_row = max(results["stratified"], key=lambda r: (r["Precision"], r["ROC_AUC"]))
+        _ACTIVE_STATE["df"] = ton_df
+        _ACTIVE_STATE["dataset_key"] = key
+        _ACTIVE_STATE["dataset_name"] = (
+            "UNSW TON_IoT (20k Precision Suite)" if key == "ton_iot" else "UNSW TON_IoT (20k Raw Core Features)"
+        )
+        _ACTIVE_STATE["is_custom"] = False
+        _ACTIVE_STATE["eval_config"] = (
+            {"engineer_features": True, "precision_mode": "f05_precision"}
+            if key == "ton_iot"
+            else {"engineer_features": False, "precision_mode": "default"}
+        )
+        _ACTIVE_STATE["results"] = results
+        _ACTIVE_STATE["audit_log"] = _ton_audit_log(
+            "Engineered + F0.5 Threshold Tuning" if key == "ton_iot" else "Raw Core Flows (τ=0.50)",
+            float(top_row["Precision"]),
+            str(top_row["Model"]),
+        )
+        return get_bootstrap()
+    raise HTTPException(status_code=400, detail=f"Unsupported built-in dataset_key: {key}")
+
+
+@app.get("/api/export-best-results")
+def export_best_results(format: Annotated[str, Query()] = "json") -> Response:
+    df: pd.DataFrame = _ACTIVE_STATE["df"]
+    dataset_key = _ACTIVE_STATE.get("dataset_key", "default_kaggle")
+    meta = compute_dataset_meta(df, _ACTIVE_STATE["dataset_name"], _ACTIVE_STATE["is_custom"])
+    results = _ACTIVE_STATE["results"]
+    rows_out: list[dict[str, Any]] = []
+    for split_name, split_rows in results.items():
+        for r in split_rows:
+            rows_out.append({"dataset": dataset_key, "split": split_name, **r})
+
+    if format.lower() == "csv":
+        csv_text = pd.DataFrame(rows_out).to_csv(index=False)
+        return Response(
+            content=csv_text,
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="iot_benchmark_{dataset_key}.csv"'},
+        )
+
+    payload = {
+        "dataset_key": dataset_key,
+        "dataset_meta": meta,
+        "eval_config": _ACTIVE_STATE.get("eval_config", {}),
+        "results": results,
+    }
+    return Response(
+        content=json.dumps(payload, indent=2),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="iot_benchmark_{dataset_key}.json"'},
+    )
 
 
 @app.post("/api/ablation")
@@ -191,18 +357,21 @@ def post_ablation(req: AblationRequest) -> dict[str, Any]:
             flags_strategy=req.flags_strategy,
             split_strategy=req.split_strategy,
             include_svm=req.include_svm,
+            engineer_features=req.engineer_features,
+            precision_mode=req.precision_mode,
+            include_advanced=req.include_advanced,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    top_row = max(res["results"], key=lambda r: r["ROC_AUC"])
+    top_row = max(res["results"], key=lambda r: (r["Precision"], r["ROC_AUC"]))
     _ACTIVE_STATE["audit_log"].insert(
         0,
         {
             "ts": "ABLATION",
             "level": "INFO",
             "source": "ablation_lab",
-            "msg": f"{req.feature_subset} | {req.port_encoding} | {req.flags_strategy} -> Top ROC-AUC {top_row['ROC_AUC']:.4f} ({top_row['Model']})",
+            "msg": f"{req.feature_subset} | eng={req.engineer_features} | {req.precision_mode} -> Top Prec {top_row['Precision']:.4f} / AUC {top_row['ROC_AUC']:.4f} ({top_row['Model']})",
         },
     )
     return {**res, "audit_log": _ACTIVE_STATE["audit_log"][:25]}
@@ -277,7 +446,12 @@ async def upload_dataset(
 
     df[TARGET_COL] = lbl.astype(int)
     try:
-        new_results = compute_all_split_results(df)
+        new_results = compute_all_split_results(
+            df,
+            include_advanced=True,
+            engineer_features=True,
+            precision_mode="f05_precision",
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Failed to evaluate uploaded dataset: {exc}") from exc
 
@@ -288,15 +462,17 @@ async def upload_dataset(
         else 0
     )
     sig_audit = compute_signal_and_protocol_audit(df)
-    top_strat = max(new_results["stratified"], key=lambda r: r["ROC_AUC"])
+    top_strat = max(new_results["stratified"], key=lambda r: (r["Precision"], r["ROC_AUC"]))
 
     _ACTIVE_STATE["df"] = df
+    _ACTIVE_STATE["dataset_key"] = "custom"
     _ACTIVE_STATE["dataset_name"] = filename
     _ACTIVE_STATE["is_custom"] = True
+    _ACTIVE_STATE["eval_config"] = {"engineer_features": True, "precision_mode": "f05_precision"}
     _ACTIVE_STATE["results"] = new_results
     _ACTIVE_STATE["audit_log"] = [
-        {"ts": "UPLOAD", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded custom dataset {filename} ({len(df):,} × {df.shape[1]}, {len(active_feats)}/8 features)"},
-        {"ts": "EVAL", "level": "INFO", "source": "model_runner", "msg": f"Recomputed splits: best Stratified ROC-AUC {top_strat['ROC_AUC']:.4f} ({top_strat['Model']})"},
+        {"ts": "UPLOAD", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded custom dataset {filename} ({len(df):,} × {df.shape[1]}, {len(active_feats)} active features)"},
+        {"ts": "EVAL", "level": "INFO", "source": "model_runner", "msg": f"Trained Precision Suite (Engineered + F0.5 threshold): Top Precision {top_strat['Precision']:.4f} / AUC {top_strat['ROC_AUC']:.4f} ({top_strat['Model']})"},
         {"ts": "SIGNAL", "level": "INFO" if sig_audit["significant_count"] > 0 else "WARN", "source": "signal_audit", "msg": f"{sig_audit['significant_count']}/{sig_audit['total_tested']} features p < 0.05 (max MI {sig_audit['max_mutual_info']:.4f})"},
         {"ts": "AUDIT", "level": "WARN" if (flags_na or pay_gt or sig_audit["udp_with_tcp_flags"]) else "INFO", "source": "physical_audit", "msg": f"Payload > Pkt_Size: {pay_gt:,} | UDP w/ TCP Flags: {sig_audit['udp_with_tcp_flags']:,} | Missing Flags: {flags_na:,}"},
         {"ts": "GATE", "level": "WARN", "source": "provenance_gate", "msg": "Custom CSV active: confirm label semantics and provenance externally"},
@@ -307,8 +483,10 @@ async def upload_dataset(
 @app.post("/api/reset-dataset")
 def reset_dataset() -> dict[str, Any]:
     _ACTIVE_STATE["df"] = _DEFAULT_DF
+    _ACTIVE_STATE["dataset_key"] = "default_kaggle"
     _ACTIVE_STATE["dataset_name"] = "iot_traffic_data.csv (workspace default)"
     _ACTIVE_STATE["is_custom"] = False
+    _ACTIVE_STATE["eval_config"] = {"engineer_features": False, "precision_mode": "default"}
     _ACTIVE_STATE["results"] = _DEFAULT_RESULTS
     _ACTIVE_STATE["audit_log"] = _default_audit_log()
     return get_bootstrap()

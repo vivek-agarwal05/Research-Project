@@ -29,13 +29,13 @@ PAPER_META = {
         "Smart-home Internet of Things (IoT) devices produce heterogeneous network traffic that may "
         "be analysed to study traffic classification and security-monitoring tasks. This paper "
         "presents a reproducible baseline audit and evaluation using a supplied dataset of 10,000 "
-        "records and 12 columns. Exploratory and consistency audits find a nearly balanced binary "
-        "label distribution, equal record counts across ten device categories, a near-even TCP/UDP "
-        "split, and 2,017 missing Flags entries, alongside 4,553 rows (45.53%) where Payload > "
-        "Packet_Size (r = -0.00418) and 3,972/4,968 UDP rows (79.95%) carrying TCP flags. "
-        "Statistical independence tests confirm 0/8 predictors reach p < 0.05 (max MI 0.00549), "
-        "explaining why five classifiers across stratified holdout, 5-fold CV, chronological "
-        "holdout, and seven ablations remain near chance (~0.48–0.52 Accuracy and ROC-AUC)."
+        "records and 12 columns, contrasted against an external real-testbed sample from UNSW TON_IoT "
+        "(20,000 stratified flows). Audits on the Kaggle CSV expose 4,553 rows (45.53%) where Payload "
+        "> Packet_Size (r = -0.00418) and 3,972/4,968 UDP rows (79.95%) carrying TCP flags alongside "
+        "0/8 predictors at p < 0.05 (near-chance ~0.50 even after feature engineering and F0.5 tuning). "
+        "On UNSW TON_IoT (15/15 features p < 0.05, Spearman rho = +0.6869), domain flow engineering, "
+        "HistGradientBoosting/MLP/Voting Ensemble, and OOF F0.5 threshold tuning lift Voting Ensemble "
+        "Precision to 0.9993 (2 FP across 4,000 test flows) and No-Ports behavioral LR Precision by +7.09 pp."
     ),
 }
 
@@ -159,6 +159,27 @@ METHODOLOGY_CATALOG = {
             "temporal_cfg": "Not run in temporal script",
             "role": "Non-linear kernel boundary on standardized feature space",
         },
+        {
+            "name": "HistGradientBoosting",
+            "family": "Gradient-Boosted Trees",
+            "holdout_cv_cfg": "max_iter=150, lr=0.08, l2=1.0",
+            "temporal_cfg": "max_iter=150, lr=0.08, l2=1.0",
+            "role": "Histogram-binned boosting for tabular flow ratios and tail distributions",
+        },
+        {
+            "name": "MLP Neural Net",
+            "family": "Neural Network",
+            "holdout_cv_cfg": "hidden=(64, 32), alpha=1e-3, early_stopping",
+            "temporal_cfg": "hidden=(64, 32), alpha=1e-3",
+            "role": "Two-layer perceptron benefited strongly by log/ratio feature engineering (+3.25 pp Prec)",
+        },
+        {
+            "name": "Voting Ensemble",
+            "family": "Soft Multi-Family Ensemble",
+            "holdout_cv_cfg": "LR + RF + HistGB (weights 1:2:3)",
+            "temporal_cfg": "LR + RF + HistGB (weights 1:2:3)",
+            "role": "Combines linear, bagged, and boosted posteriors; 0.9993 Precision (tau=0.80) on UNSW TON_IoT",
+        },
     ],
     "split_protocols": [
         {
@@ -278,7 +299,9 @@ FINDINGS_AND_LIMITATIONS = {
         "2. [Completed] Categorical Protocol, Device_Type, Flags, Activity -> 0.4969 top ROC-AUC (LR)",
         "3. [Completed] IANA service-port buckets + Flags indicator / drop -> 0.4969 / 0.5153 top ROC-AUC",
         "4. [Completed] Leakage stress test (+ Src_IP, Dst_IP) & Device GroupKFold -> 0.4953 / 0.5047 AUC",
-        "5. [Next] Evaluate the pipeline on UNSW IoT Traffic, Bot-IoT, or CICIoT2023 via CSV column mapper",
+        "5. [Completed] UNSW TON_IoT (20k) + Domain Engineering + OOF F0.5 Tuning -> 0.9993 Precision (Voting Ensemble, tau=0.80)",
+        "6. [Completed] UNSW TON_IoT No-Ports behavioral ablation -> 0.9903 Precision (LR) / 0.9987 (Voting)",
+        "7. [Next] Cross-dataset transfer testing (Bot-IoT / CICIoT2023) with leave-one-attack-type-out validation",
     ],
     "transparency_checklist": [
         {"item": "Creator, original publication, or repository URL", "status": "Information Required"},
@@ -343,5 +366,10 @@ REFERENCES = [
         "key": "[10]",
         "citation": "C. Cortes and V. Vapnik, 'Support-vector networks,' Machine Learning, vol. 20, pp. 273–297, 1995.",
         "type": "Algorithm",
+    },
+    {
+        "key": "[11]",
+        "citation": "N. Moustafa, 'A new distributed architecture for evaluating AI-based security systems at the edge: Network TON_IoT datasets,' Sustainable Cities and Society, vol. 72, p. 102994, 2021 (DOI: 10.1016/j.scs.2021.102994).",
+        "type": "IoT Benchmark",
     },
 ]

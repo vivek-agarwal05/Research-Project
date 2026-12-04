@@ -114,10 +114,28 @@
       .join("");
 
     document.getElementById("audit-count-badge").textContent = String(verification.summary.total);
-    document.getElementById("dataset-badge-text").textContent = state.boot.dataset_meta.is_custom
-      ? `Custom: ${state.boot.dataset_meta.name}`
-      : "WIP · Labels Unverified";
-    document.getElementById("reset-csv-btn").hidden = !state.boot.dataset_meta.is_custom;
+    const meta = state.boot.dataset_meta;
+    const key = meta.dataset_key || "default_kaggle";
+    const statusDot = document.querySelector("#env-status-pill .status-dot");
+    const badgeEl = document.getElementById("dataset-badge-text");
+    if (key.startsWith("ton_iot")) {
+      badgeEl.textContent = key === "ton_iot" ? "UNSW TON_IoT · Precision Suite" : "UNSW TON_IoT · Raw Core";
+      if (statusDot) statusDot.className = "status-dot dot-pass";
+    } else if (key === "default_kaggle_precision") {
+      badgeEl.textContent = "Kaggle 10k · Precision Suite";
+      if (statusDot) statusDot.className = "status-dot dot-warn";
+    } else if (meta.is_custom) {
+      badgeEl.textContent = `Custom: ${meta.name}`;
+      if (statusDot) statusDot.className = "status-dot dot-warn";
+    } else {
+      badgeEl.textContent = "WIP · Labels Unverified";
+      if (statusDot) statusDot.className = "status-dot dot-warn";
+    }
+    const selEl = document.getElementById("dataset-selector");
+    if (selEl && ["default_kaggle", "default_kaggle_precision", "ton_iot", "ton_iot_raw"].includes(key)) {
+      selEl.value = key;
+    }
+    document.getElementById("reset-csv-btn").hidden = key === "default_kaggle" && !meta.is_custom;
   }
 
   function setView(viewName) {
@@ -211,6 +229,7 @@
             <div class="kv-row"><span class="kv-key">F1-Score</span><span class="kv-val">${Number(row.F1).toFixed(4)}</span></div>
             <div class="kv-row"><span class="kv-key">ROC-AUC</span><span class="kv-val">${Number(row.ROC_AUC).toFixed(4)}</span></div>
             <div class="kv-row"><span class="kv-key">PR-AUC</span><span class="kv-val">${Number(row.PR_AUC).toFixed(4)}</span></div>
+            <div class="kv-row"><span class="kv-key">Threshold (τ)</span><span class="kv-val">${Number((cm && cm.threshold !== undefined ? cm.threshold : row.Threshold) ?? 0.5).toFixed(2)}</span></div>
           </div>
           <h4 class="card-title mt-md">2×2 Confusion Matrix (n = ${cm ? cm.n_test.toLocaleString() : "..."})</h4>
           ${cm && cm.source ? `<p class="view-sub" style="margin-block-end:0.35rem;">Source: <code>${esc(cm.source)}</code></p>` : ""}
@@ -308,33 +327,40 @@
     const filteredRows = q ? baseRows.filter((r) => r.Model.toLowerCase().includes(q)) : baseRows;
 
     const bestBase = results.stratified.reduce((a, b) => (b.ROC_AUC > a.ROC_AUC ? b : a), results.stratified[0]);
+    const bestPrec = results.stratified.reduce((a, b) => (b.Precision > a.Precision ? b : a), results.stratified[0]);
     const bestCv = results.cv5.reduce((a, b) => (b.Accuracy > a.Accuracy ? b : a), results.cv5[0]);
     const flagsPct = (eda.anomalies.flags_missing / Math.max(1, eda.total_rows)) * 100;
+    const attackCount = (eda.attack_types || []).length;
     const devDelta =
-      dataset_meta.device_count === 0
-        ? "No Device_Type mapped"
-        : dataset_meta.device_uniform
+      dataset_meta.device_count > 0
+        ? dataset_meta.device_uniform
           ? `${dataset_meta.device_count} devices × ${dataset_meta.device_min.toLocaleString()} rows`
-          : `${dataset_meta.device_count} devices (${dataset_meta.device_min.toLocaleString()}–${dataset_meta.device_max.toLocaleString()} rows)`;
+          : `${dataset_meta.device_count} devices (${dataset_meta.device_min.toLocaleString()}–${dataset_meta.device_max.toLocaleString()} rows)`
+        : attackCount > 0
+          ? `${attackCount} documented traffic classes`
+          : "No Device_Type mapped";
     const baseSig = classifySignal(bestBase.ROC_AUC);
     const cvSig = classifySignal(bestCv.ROC_AUC);
+    const sparkRecs = eda.devices.length
+      ? eda.devices.map((d) => d.total)
+      : (eda.attack_types || []).map((a) => a.count);
 
     const kpis = [
       {
         label: "DATASET RECORDS",
         val: eda.total_rows.toLocaleString(),
-        spark: eda.devices.map((d) => d.total),
+        spark: sparkRecs.length ? sparkRecs : [eda.label_balance.label0, eda.label_balance.label1],
         color: "var(--lime)",
         delta: devDelta,
-        deltaCls: dataset_meta.device_uniform ? "delta-good" : "delta-warn",
+        deltaCls: dataset_meta.device_uniform || attackCount > 0 ? "delta-good" : "delta-warn",
       },
       {
-        label: "FLAGS MISSINGNESS",
-        val: `${flagsPct.toFixed(2)}%`,
-        spark: [0, 0, 0, 0, eda.anomalies.flags_missing, 0, 0],
-        color: eda.anomalies.flags_missing > 0 ? "var(--amber)" : "var(--green)",
-        delta: `${eda.anomalies.flags_missing.toLocaleString()} missing Flags`,
-        deltaCls: eda.anomalies.flags_missing > 0 ? "delta-warn" : "delta-good",
+        label: "BEST HOLDOUT PRECISION",
+        val: Number(bestPrec.Precision).toFixed(4),
+        spark: results.stratified.map((r) => r.Precision),
+        color: Number(bestPrec.Precision) >= 0.8 ? "var(--green)" : "var(--amber)",
+        delta: `${bestPrec.Model} (τ=${Number(bestPrec.Threshold ?? 0.5).toFixed(2)})`,
+        deltaCls: Number(bestPrec.Precision) >= 0.8 ? "delta-good" : "delta-warn",
       },
       {
         label: "BEST HOLDOUT ROC-AUC",
@@ -689,7 +715,7 @@
           <div id="eda-svg-bal" class="svg-host"></div>
         </article>
         <article class="card">
-          <div class="card-head"><h2 class="card-title">Device Category Label Counts</h2><span class="mono">${eda.devices.length} devices</span></div>
+          <div class="card-head"><h2 class="card-title">${eda.devices.length ? "Device Category Label Counts" : "Traffic Attack Class Taxonomy"}</h2><span class="mono">${eda.devices.length ? `${eda.devices.length} devices` : `${(eda.attack_types || []).length} classes`}</span></div>
           <div id="eda-svg-dev" class="svg-host"></div>
         </article>
       </div>
@@ -766,11 +792,9 @@
     });
     balHost.appendChild(svg1);
 
-    // Render SVG 2: Device Breakdown
+    // Render SVG 2: Device Breakdown or Attack Class Breakdown
     const devHost = document.getElementById("eda-svg-dev");
-    if (!eda.devices.length) {
-      devHost.innerHTML = `<p class="view-sub">No <code>Device_Type</code> column mapped in current dataset.</p>`;
-    } else {
+    if (eda.devices.length) {
       const svg2 = svgEl("svg", { viewBox: "0 0 480 265" });
       const maxDev = Math.max(1, ...eda.devices.map((d) => d.total));
       eda.devices.slice(0, 10).forEach((d, i) => {
@@ -787,6 +811,22 @@
         svg2.appendChild(svgEl("text", { x: 145 + w0 + w1 + 8, y: y + 12, fill: "#edf2f7", "font-size": 10, "font-family": "monospace" }, `${d.label0}/${d.label1}`));
       });
       devHost.appendChild(svg2);
+    } else if (eda.attack_types && eda.attack_types.length) {
+      const svg2 = svgEl("svg", { viewBox: "0 0 480 265" });
+      const maxAtt = Math.max(1, ...eda.attack_types.map((a) => a.count));
+      eda.attack_types.slice(0, 10).forEach((a, i) => {
+        const y = 10 + i * 25;
+        const w = (a.count / maxAtt) * 225;
+        const fill = a.attack_type === "normal" ? "#34d399" : "#eab308";
+        svg2.appendChild(svgEl("text", { x: 4, y: y + 13, fill: "#94a3b8", "font-size": 10.5 }, a.attack_type));
+        const r = svgEl("rect", { x: 130, y, width: Math.max(2, w), height: 16, rx: 3, fill });
+        attachTooltip(r, `${a.attack_type}: ${a.count.toLocaleString()} flows (excluded from model features)`);
+        svg2.appendChild(r);
+        svg2.appendChild(svgEl("text", { x: 130 + w + 8, y: y + 12, fill: "#edf2f7", "font-size": 10, "font-family": "monospace" }, a.count.toLocaleString()));
+      });
+      devHost.appendChild(svg2);
+    } else {
+      devHost.innerHTML = `<p class="view-sub">No <code>Device_Type</code> column mapped in current dataset.</p>`;
     }
 
     document.getElementById("eda-dev").addEventListener("change", (e) => { state.edaFilters.device = e.target.value; refreshEda(); });
@@ -815,11 +855,15 @@
           <button type="button" role="tab" aria-selected="${state.resultsSplit === "cv5"}" data-rsplit="cv5">5-Fold Stratified CV</button>
           <button type="button" role="tab" aria-selected="${state.resultsSplit === "temporal"}" data-rsplit="temporal">Chronological 80/20</button>
         </div>
-        <select class="inline-filter" id="res-metric-select" aria-label="Select chart metric">
-          ${["ROC_AUC", "Accuracy", "PR_AUC", "F1", "Precision", "Recall"]
-            .map((k) => `<option value="${k}" ${m === k ? "selected" : ""}>Metric: ${k}</option>`)
-            .join("")}
-        </select>
+        <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
+          <select class="inline-filter" id="res-metric-select" aria-label="Select chart metric">
+            ${["Precision", "ROC_AUC", "Accuracy", "PR_AUC", "F1", "Recall"]
+              .map((k) => `<option value="${k}" ${m === k ? "selected" : ""}>Metric: ${k}</option>`)
+              .join("")}
+          </select>
+          <a class="btn-secondary" href="/api/export-best-results?format=csv" download>Export CSV</a>
+          <a class="btn-secondary" href="/api/export-best-results?format=json" download>Export JSON</a>
+        </div>
       </div>
 
       <article class="card">
@@ -832,6 +876,7 @@
           <thead>
             <tr>
               <th scope="col">Model</th>
+              <th scope="col" class="num">τ</th>
               <th scope="col" class="num">Accuracy</th>
               <th scope="col" class="num">Precision</th>
               <th scope="col" class="num">Recall</th>
@@ -848,9 +893,11 @@
                       hasStd && r[`${k}_std`] !== undefined
                         ? `${Number(r[k]).toFixed(4)} ± ${Number(r[`${k}_std`]).toFixed(4)}`
                         : Number(r[k]).toFixed(4);
+                    const tauDisp = r.Threshold !== undefined ? Number(r.Threshold).toFixed(2) : "0.50";
                     return `
                       <tr data-rmodel="${esc(r.Model)}">
                         <th scope="row">${esc(r.Model)}</th>
+                        <td class="num mono" data-label="Threshold">${tauDisp}</td>
                         <td class="num" data-label="Accuracy">${fmt("Accuracy")}</td>
                         <td class="num" data-label="Precision">${fmt("Precision")}</td>
                         <td class="num" data-label="Recall">${fmt("Recall")}</td>
@@ -860,7 +907,7 @@
                       </tr>`;
                   })
                   .join("")
-              : `<tr><td colspan="7" class="view-sub">No results available for this split (chronological evaluation requires valid Timestamp values).</td></tr>`}
+              : `<tr><td colspan="8" class="view-sub">No results available for this split (chronological evaluation requires valid Timestamp values).</td></tr>`}
           </tbody>
         </table>
       </div>`;
@@ -1093,13 +1140,16 @@
     const baseBestAuc = baselineRows.length
       ? Math.max(...baselineRows.map((r) => Number(r.ROC_AUC) || 0))
       : 0.5;
+    const baseBestPrec = baselineRows.length
+      ? Math.max(...baselineRows.map((r) => Number(r.Precision) || 0))
+      : 0.5;
 
     host.innerHTML = `
       <div class="view-header">
         <div>
-          <p class="view-kicker">INTERACTIVE ABLATION LAB · SCIKIT-LEARN BACKEND</p>
-          <h1 class="view-title">Controlled Feature &amp; Encoding Ablation Runner</h1>
-          <p class="view-sub">Run live experiments in Python with strict in-fold preprocessing and compare against the ${baseBestAuc.toFixed(4)} baseline ROC-AUC.</p>
+          <p class="view-kicker">INTERACTIVE ABLATION &amp; PRECISION LAB · SCIKIT-LEARN BACKEND</p>
+          <h1 class="view-title">Feature Engineering, Classifier &amp; Precision Tuning Runner</h1>
+          <p class="view-sub">Run live experiments in Python with strict in-fold preprocessing and compare against ${baseBestPrec.toFixed(4)} baseline Precision / ${baseBestAuc.toFixed(4)} ROC-AUC.</p>
         </div>
       </div>
 
@@ -1109,8 +1159,9 @@
             <label for="ab-subset">Feature Subset</label>
             <select id="ab-subset">
               <option value="baseline">Baseline (All mapped features)</option>
-              <option value="numeric_only">Numeric Only (Ports, Size, Payload)</option>
-              <option value="categorical_only">Categorical Only (Device, Proto, Flags, Activity)</option>
+              <option value="no_ports">Flow Dynamics Only (Ports Excluded)</option>
+              <option value="numeric_only">Numeric Only (Ports, Size, Flow Telemetry)</option>
+              <option value="categorical_only">Categorical Only (Proto, Flags, Service/Device)</option>
               <option value="packet_proto_device">Packet + Protocol + Device</option>
               <option value="leakage_ip_test">Leakage Stress Test (+ Src_IP, Dst_IP)</option>
             </select>
@@ -1140,11 +1191,28 @@
               <option value="device_group">Device-Grouped Split (GroupKFold)</option>
             </select>
           </div>
+          <div class="field-group">
+            <label for="ab-precision">Precision Threshold</label>
+            <select id="ab-precision">
+              <option value="default">Standard Probability Cutoff (τ = 0.50)</option>
+              <option value="f05_precision">OOF Validation F0.5 Tuning (Maximize Precision)</option>
+            </select>
+          </div>
         </form>
-        <label class="checkbox-inline" for="ab-svm">
-          <input type="checkbox" id="ab-svm">
-          <span>Include RBF SVM (slower on &gt;10k rows or 5-fold CV)</span>
-        </label>
+        <div class="toggle-grid">
+          <label class="checkbox-inline" for="ab-eng">
+            <input type="checkbox" id="ab-eng" checked>
+            <span>Domain Feature Engineering (Header_Overhead, Payload_Ratio, Flow Rates, Log Transforms, Proto×Flags)</span>
+          </label>
+          <label class="checkbox-inline" for="ab-adv">
+            <input type="checkbox" id="ab-adv" checked>
+            <span>Include New Models (HistGradientBoosting, MLP Neural Net, Soft Voting Ensemble)</span>
+          </label>
+          <label class="checkbox-inline" for="ab-svm">
+            <input type="checkbox" id="ab-svm">
+            <span>Include RBF SVM (slower on &gt;10k rows or 5-fold CV)</span>
+          </label>
+        </div>
         <div class="btn-row">
           <button type="button" class="btn-primary" id="run-ablation-btn">Run Ablation Experiment</button>
         </div>
@@ -1166,6 +1234,9 @@
           port_encoding: document.getElementById("ab-port").value,
           flags_strategy: document.getElementById("ab-flags").value,
           split_strategy: document.getElementById("ab-split").value,
+          precision_mode: document.getElementById("ab-precision").value,
+          engineer_features: document.getElementById("ab-eng").checked,
+          include_advanced: document.getElementById("ab-adv").checked,
           include_svm: document.getElementById("ab-svm").checked,
         };
         const res = await fetch("/api/ablation", {
@@ -1179,17 +1250,19 @@
         }
         state.lastAblation = data;
         state.boot.audit_log = data.audit_log;
-        const top = data.results.reduce((a, b) => (b.ROC_AUC > a.ROC_AUC ? b : a), data.results[0]);
+        const top = data.results.reduce((a, b) => (b.Precision > a.Precision || (b.Precision === a.Precision && b.ROC_AUC > a.ROC_AUC) ? b : a), data.results[0]);
         state.ablationHistory.unshift({
           run: state.ablationHistory.length + 1,
           ...body,
           top_model: top.Model,
+          threshold: Number(top.Threshold ?? 0.5),
           accuracy: top.Accuracy,
+          precision: top.Precision,
           roc_auc: top.ROC_AUC,
           delta_auc: Number((top.ROC_AUC - baseBestAuc).toFixed(4)),
           results: data.results,
         });
-        statusEl.textContent = `Completed (${body.split_strategy}): Top ROC-AUC ${top.ROC_AUC.toFixed(4)} (${top.Model})`;
+        statusEl.textContent = `Completed (${body.split_strategy}): Top Precision ${top.Precision.toFixed(4)} / ROC-AUC ${top.ROC_AUC.toFixed(4)} (${top.Model}, τ=${Number(top.Threshold ?? 0.5).toFixed(2)})`;
         renderAblationOutput();
       } catch (err) {
         statusEl.textContent = `Ablation error: ${err.message || err}`;
@@ -1223,6 +1296,7 @@
             <thead>
               <tr>
                 <th scope="col">Model</th>
+                <th scope="col" class="num">τ</th>
                 <th scope="col" class="num">Accuracy</th>
                 <th scope="col" class="num">Precision</th>
                 <th scope="col" class="num">Recall</th>
@@ -1240,6 +1314,7 @@
                   return `
                   <tr>
                     <th scope="row">${esc(r.Model)}</th>
+                    <td class="num mono" data-label="Threshold">${Number(r.Threshold ?? 0.5).toFixed(2)}</td>
                     <td class="num" data-label="Accuracy">${r.Accuracy.toFixed(4)}</td>
                     <td class="num" data-label="Precision">${r.Precision.toFixed(4)}</td>
                     <td class="num" data-label="Recall">${r.Recall.toFixed(4)}</td>
@@ -1253,7 +1328,7 @@
             </tbody>
           </table>
         </div>
-        <p class="view-sub mt-md">Active categoricals: <code>${esc(config.active_cat_cols.join(", ") || "none")}</code> · Active numerics: <code>${esc(config.active_num_cols.join(", ") || "none")}</code></p>`;
+        <p class="view-sub mt-md">Engineered: <code>${config.engineer_features ? "ON" : "OFF"}</code> · Precision Mode: <code>${esc(config.precision_mode || "default")}</code> · Active categoricals: <code>${esc(config.active_cat_cols.join(", ") || "none")}</code> · Active numerics: <code>${esc(config.active_num_cols.join(", ") || "none")}</code></p>`;
     }
 
     let historyHtml = "";
@@ -1276,11 +1351,11 @@
                 <tr>
                   <th scope="col">#</th>
                   <th scope="col">Subset</th>
-                  <th scope="col">Ports</th>
-                  <th scope="col">Flags</th>
+                  <th scope="col">Setup</th>
                   <th scope="col">Split</th>
                   <th scope="col">Top Model</th>
-                  <th scope="col" class="num">Accuracy</th>
+                  <th scope="col" class="num">τ</th>
+                  <th scope="col" class="num">Precision</th>
                   <th scope="col" class="num">ROC-AUC</th>
                   <th scope="col" class="num">Δ Base AUC</th>
                 </tr>
@@ -1292,11 +1367,11 @@
                   <tr>
                     <th scope="row" class="mono">#${h.run}</th>
                     <td data-label="Subset"><code>${esc(h.feature_subset)}</code></td>
-                    <td data-label="Ports">${esc(h.port_encoding)}</td>
-                    <td data-label="Flags">${esc(h.flags_strategy)}</td>
+                    <td data-label="Setup">${h.engineer_features ? "Eng" : "Raw"} · ${h.precision_mode === "f05_precision" ? "F0.5" : "τ=0.5"}</td>
                     <td data-label="Split">${esc(h.split_strategy)}${h.include_svm ? " +SVM" : ""}</td>
                     <td data-label="Top Model">${esc(h.top_model)}</td>
-                    <td class="num" data-label="Accuracy">${Number(h.accuracy).toFixed(4)}</td>
+                    <td class="num mono" data-label="Threshold">${Number(h.threshold ?? 0.5).toFixed(2)}</td>
+                    <td class="num" data-label="Precision">${Number(h.precision ?? h.accuracy).toFixed(4)}</td>
                     <td class="num" data-label="ROC-AUC">${Number(h.roc_auc).toFixed(4)}</td>
                     <td class="num" data-label="Δ Base AUC">${formatDelta(Number(h.delta_auc))}</td>
                   </tr>`
@@ -1363,9 +1438,25 @@
       histHost.appendChild(svg);
 
       document.getElementById("ab-export-csv").addEventListener("click", () => {
-        const header = "run,feature_subset,port_encoding,flags_strategy,split_strategy,include_svm,top_model,accuracy,roc_auc,delta_base_auc";
+        const header = "run,feature_subset,port_encoding,flags_strategy,split_strategy,engineer_features,precision_mode,include_advanced,include_svm,top_model,threshold,precision,accuracy,roc_auc,delta_base_auc";
         const lines = state.ablationHistory.map((h) =>
-          [h.run, h.feature_subset, h.port_encoding, h.flags_strategy, h.split_strategy, h.include_svm, `"${h.top_model}"`, h.accuracy, h.roc_auc, h.delta_auc].join(",")
+          [
+            h.run,
+            h.feature_subset,
+            h.port_encoding,
+            h.flags_strategy,
+            h.split_strategy,
+            Boolean(h.engineer_features),
+            h.precision_mode || "default",
+            Boolean(h.include_advanced),
+            Boolean(h.include_svm),
+            `"${h.top_model}"`,
+            Number(h.threshold ?? 0.5).toFixed(2),
+            Number(h.precision ?? h.accuracy).toFixed(4),
+            h.accuracy,
+            h.roc_auc,
+            h.delta_auc,
+          ].join(",")
         );
         const blob = new Blob([[header, ...lines].join("\n")], { type: "text/csv" });
         const url = URL.createObjectURL(blob);
@@ -1733,6 +1824,28 @@
         uploadBtn.textContent = "Upload CSV";
       }
     });
+
+    const datasetSelect = document.getElementById("dataset-selector");
+    if (datasetSelect) {
+      datasetSelect.addEventListener("change", async () => {
+        const nextKey = datasetSelect.value;
+        datasetSelect.disabled = true;
+        try {
+          const res = await fetch("/api/select-dataset", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dataset_key: nextKey }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || "Failed to switch dataset");
+          applyDatasetBootstrap(data);
+        } catch (err) {
+          alert(`Dataset switch failed: ${err.message || err}`);
+        } finally {
+          datasetSelect.disabled = false;
+        }
+      });
+    }
 
     resetBtn.addEventListener("click", async () => {
       resetBtn.disabled = true;

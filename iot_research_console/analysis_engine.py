@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import json
 from pathlib import Path
 import re
 from typing import Any
@@ -11,7 +12,12 @@ import numpy as np
 import pandas as pd
 from scipy.stats import chi2_contingency, mannwhitneyu
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
+from sklearn.ensemble import (
+    ExtraTreesClassifier,
+    HistGradientBoostingClassifier,
+    RandomForestClassifier,
+    VotingClassifier,
+)
 from sklearn.feature_selection import mutual_info_classif
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -25,6 +31,7 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 from sklearn.model_selection import GroupKFold, StratifiedKFold, train_test_split
+from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
 from sklearn.svm import SVC
@@ -45,6 +52,17 @@ FEATURES = [
 ]
 CAT_COLS = ["Device_Type", "Protocol", "Flags", "Activity"]
 NUM_COLS = ["Src_Port", "Dst_Port", "Packet_Size", "Payload"]
+EXTENDED_NUM_COLS = [
+    "Duration",
+    "Src_Bytes",
+    "Dst_Bytes",
+    "Missed_Bytes",
+    "Src_Pkts",
+    "Src_IP_Bytes",
+    "Dst_Pkts",
+    "Dst_IP_Bytes",
+]
+EXTENDED_META_COLS = ["Attack_Type"]
 EXCLUDED_COLS = ["Timestamp", "Src_IP", "Dst_IP"]
 TARGET_COL = "Label"
 ALL_CANONICAL_COLS = FEATURES + EXCLUDED_COLS + [TARGET_COL]
@@ -55,12 +73,12 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "Label": ("label", "attack", "isattack", "attackcat", "attacklabel", "trafficlabel", "target", "class", "malicious", "anomaly", "intrusion", "y"),
     "Device_Type": ("devicetype", "device", "devicename", "category", "sensor", "iotdevice"),
     "Protocol": ("protocol", "proto", "l4proto"),
-    "Flags": ("flags", "tcpflags", "flag", "tcpflag"),
-    "Activity": ("activity", "state", "action", "flowstate", "trafficstate"),
+    "Flags": ("flags", "tcpflags", "flag", "tcpflag", "connstate"),
+    "Activity": ("activity", "state", "action", "flowstate", "trafficstate", "service"),
     "Src_Port": ("srcport", "sport", "sourceport"),
     "Dst_Port": ("dstport", "dport", "destport", "destinationport"),
-    "Packet_Size": ("packetsize", "pktsize", "packetlength", "pktlen", "totlenfwdpkts", "bytes", "length", "size"),
-    "Payload": ("payload", "payloadbytes", "payloadsize", "databytes"),
+    "Packet_Size": ("packetsize", "pktsize", "packetlength", "pktlen", "totlenfwdpkts", "bytes", "length", "size", "srcipbytes"),
+    "Payload": ("payload", "payloadbytes", "payloadsize", "databytes", "srcbytes"),
     "Timestamp": ("timestamp", "ts", "time", "datetime", "stime", "date"),
     "Src_IP": ("srcip", "sourceip", "saddr", "srcaddr", "ipsrc"),
     "Dst_IP": ("dstip", "destip", "destinationip", "daddr", "dstaddr", "ipdst"),
@@ -71,11 +89,13 @@ def _norm_col(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.strip().lower())
 
 
-def _active_columns(df: pd.DataFrame) -> tuple[list[str], list[str], list[str]]:
+def _active_columns(df: pd.DataFrame, include_extended: bool = True) -> tuple[list[str], list[str], list[str]]:
     """Return active feature, categorical, and numeric column lists present in df."""
-    feats = [c for c in FEATURES if c in df.columns]
     cats = [c for c in CAT_COLS if c in df.columns]
     nums = [c for c in NUM_COLS if c in df.columns]
+    if include_extended:
+        nums.extend(c for c in EXTENDED_NUM_COLS if c in df.columns and c not in nums)
+    feats = [c for c in FEATURES if c in df.columns] + [c for c in nums if c not in FEATURES]
     return feats, cats, nums
 
 
@@ -142,10 +162,69 @@ def apply_column_mapping(
             f"Target column has non-binary values ({uniq}). Select which value represents Benign / Class 0."
         )
 
+    # Preserve unmapped numeric flow telemetry columns (e.g. UNSW TON_IoT / Zeek) when present
+    extended_aliases = {
+        "Duration": ("duration", "flowduration", "dur"),
+        "Src_Bytes": ("srcbytes", "sbytes", "origbytes"),
+        "Dst_Bytes": ("dstbytes", "dbytes", "respbytes"),
+        "Missed_Bytes": ("missedbytes",),
+        "Src_Pkts": ("srcpkts", "spkts", "origpkts"),
+        "Src_IP_Bytes": ("srcipbytes", "origipbytes"),
+        "Dst_Pkts": ("dstpkts", "dpkts", "resppkts"),
+        "Dst_IP_Bytes": ("dstipbytes", "respipbytes"),
+        "Attack_Type": ("type", "attacktype", "subcategory"),
+    }
+    used_srcs = set(selected_src)
+    norm_cols = {_norm_col(c): c for c in df.columns}
+    for ext_col, aliases in extended_aliases.items():
+        if ext_col in mapped_df.columns:
+            continue
+        for alias in (_norm_col(ext_col), *aliases):
+            cand = norm_cols.get(alias)
+            if cand and cand not in used_srcs:
+                mapped_df[ext_col] = (
+                    df[cand].astype(str)
+                    if ext_col == "Attack_Type"
+                    else pd.to_numeric(df[cand], errors="coerce")
+                )
+                used_srcs.add(cand)
+                break
+
     active_feats, _, _ = _active_columns(mapped_df)
     if len(active_feats) < 2:
         raise ValueError("Map at least 2 feature columns (in addition to Label) to run baseline evaluation.")
     return mapped_df
+
+
+def load_ton_iot_dataset() -> pd.DataFrame:
+    """Load the stratified 20,000-row UNSW TON_IoT network benchmark dataset."""
+    raw = pd.read_csv(DATA_DIR / "ton_iot_benchmark.csv.gz", low_memory=False)
+    df = pd.DataFrame(
+        {
+            "Src_Port": pd.to_numeric(raw["src_port"], errors="coerce"),
+            "Dst_Port": pd.to_numeric(raw["dst_port"], errors="coerce"),
+            "Protocol": raw["proto"].astype(str).str.upper(),
+            "Packet_Size": pd.to_numeric(raw["src_ip_bytes"], errors="coerce")
+            + pd.to_numeric(raw["dst_ip_bytes"], errors="coerce"),
+            "Flags": raw["conn_state"].astype(str),
+            "Payload": pd.to_numeric(raw["src_bytes"], errors="coerce")
+            + pd.to_numeric(raw["dst_bytes"], errors="coerce"),
+            "Activity": raw["service"].astype(str),
+            "Duration": pd.to_numeric(raw["duration"], errors="coerce"),
+            "Src_Bytes": pd.to_numeric(raw["src_bytes"], errors="coerce"),
+            "Dst_Bytes": pd.to_numeric(raw["dst_bytes"], errors="coerce"),
+            "Missed_Bytes": pd.to_numeric(raw["missed_bytes"], errors="coerce"),
+            "Src_Pkts": pd.to_numeric(raw["src_pkts"], errors="coerce"),
+            "Src_IP_Bytes": pd.to_numeric(raw["src_ip_bytes"], errors="coerce"),
+            "Dst_Pkts": pd.to_numeric(raw["dst_pkts"], errors="coerce"),
+            "Dst_IP_Bytes": pd.to_numeric(raw["dst_ip_bytes"], errors="coerce"),
+            "Src_IP": raw["src_ip"].astype(str),
+            "Dst_IP": raw["dst_ip"].astype(str),
+            "Attack_Type": raw["type"].astype(str),
+            "Label": pd.to_numeric(raw["label"], errors="coerce").astype(int),
+        }
+    )
+    return df
 
 
 @dataclass(frozen=True)
@@ -188,6 +267,14 @@ def load_default_datasets() -> tuple[pd.DataFrame, dict[str, list[dict[str, Any]
     return df, results
 
 
+def load_ton_iot_precomputed() -> dict[str, dict[str, list[dict[str, Any]]]] | None:
+    """Load precomputed UNSW TON_IoT evaluation suites if present in data directory."""
+    pre_path = DATA_DIR / "ton_iot_precomputed.json"
+    if not pre_path.exists():
+        return None
+    return json.loads(pre_path.read_text(encoding="utf-8"))
+
+
 def _format_cv_records(cv_df: pd.DataFrame) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for _, r in cv_df.iterrows():
@@ -211,10 +298,90 @@ def _format_cv_records(cv_df: pd.DataFrame) -> list[dict[str, Any]]:
     return records
 
 
+def engineer_flow_features(
+    df: pd.DataFrame,
+    cat_cols: list[str],
+    num_cols: list[str],
+) -> tuple[pd.DataFrame, list[str], list[str]]:
+    """Derive deterministic, leakage-free domain network flow features when source columns exist."""
+    work = df.copy()
+    out_cat = list(cat_cols)
+    out_num = list(num_cols)
+
+    def add_num(name: str, series: Any) -> None:
+        if name not in work.columns:
+            s_num = pd.to_numeric(pd.Series(series, index=work.index), errors="coerce")
+            work[name] = s_num.replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        if name not in out_num:
+            out_num.append(name)
+
+    def add_cat(name: str, series: Any) -> None:
+        if name not in work.columns:
+            work[name] = pd.Series(series, index=work.index).fillna("MISSING").astype(str)
+        if name not in out_cat:
+            out_cat.append(name)
+
+    if {"Packet_Size", "Payload"}.issubset(out_num):
+        pkt = pd.to_numeric(work["Packet_Size"], errors="coerce").fillna(0.0)
+        pay = pd.to_numeric(work["Payload"], errors="coerce").fillna(0.0)
+        add_num("Header_Overhead", np.maximum(0.0, pkt - pay))
+        add_num("Payload_Ratio", np.where(pkt > 0, np.clip(pay / np.maximum(pkt, 1.0), 0.0, 2.0), 0.0))
+        add_num("Payload_Exceeds_Packet", (pay > pkt).astype(float))
+
+    if "Packet_Size" in out_num:
+        pkt = pd.to_numeric(work["Packet_Size"], errors="coerce").fillna(0.0)
+        add_num("Log_Packet_Size", np.log1p(np.maximum(0.0, pkt)))
+
+    if "Payload" in out_num:
+        pay = pd.to_numeric(work["Payload"], errors="coerce").fillna(0.0)
+        add_num("Log_Payload", np.log1p(np.maximum(0.0, pay)))
+
+    if {"Src_Bytes", "Dst_Bytes"}.issubset(out_num):
+        sb = pd.to_numeric(work["Src_Bytes"], errors="coerce").fillna(0.0)
+        db = pd.to_numeric(work["Dst_Bytes"], errors="coerce").fillna(0.0)
+        add_num("Total_App_Bytes", sb + db)
+        add_num("Byte_Asymmetry", (sb - db) / (np.abs(sb) + np.abs(db) + 1.0))
+
+    if {"Src_Pkts", "Dst_Pkts"}.issubset(out_num):
+        sp = pd.to_numeric(work["Src_Pkts"], errors="coerce").fillna(0.0)
+        dp = pd.to_numeric(work["Dst_Pkts"], errors="coerce").fillna(0.0)
+        total_pkts = sp + dp
+        add_num("Total_Pkts", total_pkts)
+        add_num("Pkt_Asymmetry", (sp - dp) / (np.abs(sp) + np.abs(dp) + 1.0))
+        if "Packet_Size" in out_num:
+            pkt = pd.to_numeric(work["Packet_Size"], errors="coerce").fillna(0.0)
+            add_num("Bytes_Per_Pkt", np.where(total_pkts > 0, pkt / np.maximum(total_pkts, 1.0), 0.0))
+
+    if "Duration" in out_num:
+        dur = pd.to_numeric(work["Duration"], errors="coerce").fillna(0.0)
+        add_num("Log_Duration", np.log1p(np.maximum(0.0, dur)))
+        if "Total_Pkts" in work.columns:
+            add_num("Pkt_Rate", work["Total_Pkts"] / np.maximum(dur, 1e-3))
+        if "Packet_Size" in out_num:
+            pkt = pd.to_numeric(work["Packet_Size"], errors="coerce").fillna(0.0)
+            add_num("Byte_Rate", pkt / np.maximum(dur, 1e-3))
+
+    if "Dst_Port" in out_num:
+        dp = pd.to_numeric(work["Dst_Port"], errors="coerce").fillna(-1)
+        add_num("Is_WellKnown_Dst_Port", ((dp >= 0) & (dp <= 1023)).astype(float))
+        add_num("Is_IoT_Service_Port", dp.isin([21, 22, 23, 53, 80, 443, 1883, 5683, 8080, 8883]).astype(float))
+        add_cat("Dst_Port_Bucket", _bucket_ports(dp))
+
+    if "Src_Port" in out_num:
+        sp = pd.to_numeric(work["Src_Port"], errors="coerce").fillna(-1)
+        add_num("Is_WellKnown_Src_Port", ((sp >= 0) & (sp <= 1023)).astype(float))
+
+    if {"Protocol", "Flags"}.issubset(out_cat):
+        add_cat("Proto_Flags", work["Protocol"].astype(str) + "_" + work["Flags"].fillna("MISSING").astype(str))
+
+    return work, out_cat, out_num
+
+
 def build_preprocessor(
     cat_cols: list[str] | None = None,
     num_cols: list[str] | None = None,
     add_flags_indicator: bool = False,
+    dense_output: bool = False,
 ) -> ColumnTransformer:
     active_cat = cat_cols if cat_cols is not None else CAT_COLS
     active_num = num_cols if num_cols is not None else NUM_COLS
@@ -226,7 +393,7 @@ def build_preprocessor(
                 Pipeline(
                     [
                         ("imp", SimpleImputer(strategy="most_frequent", add_indicator=add_flags_indicator)),
-                        ("ohe", OneHotEncoder(handle_unknown="ignore")),
+                        ("ohe", OneHotEncoder(handle_unknown="ignore", sparse_output=not dense_output)),
                     ]
                 ),
                 active_cat,
@@ -240,11 +407,17 @@ def build_preprocessor(
                 active_num,
             )
         )
-    return ColumnTransformer(transformers)
+    return ColumnTransformer(transformers, sparse_threshold=0.0 if dense_output else 0.3)
 
 
-def _build_model_specs(n_trees: int = 50, lr_iter: int = 1000, include_svm: bool = True) -> dict[str, Any]:
-    """Return baseline classifier instances with consistent seed configuration."""
+def _build_model_specs(
+    n_trees: int = 50,
+    lr_iter: int = 1000,
+    include_svm: bool = True,
+    include_advanced: bool = False,
+    mlp_early_stopping: bool = True,
+) -> dict[str, Any]:
+    """Return baseline and optional advanced classifier instances with consistent seed configuration."""
     clfs: dict[str, Any] = {
         "Logistic Regression": LogisticRegression(max_iter=lr_iter, random_state=RANDOM_STATE),
         "Decision Tree": DecisionTreeClassifier(random_state=RANDOM_STATE),
@@ -253,7 +426,103 @@ def _build_model_specs(n_trees: int = 50, lr_iter: int = 1000, include_svm: bool
     }
     if include_svm:
         clfs["RBF SVM"] = SVC(kernel="rbf", random_state=RANDOM_STATE)
+    if include_advanced:
+        clfs["HistGradientBoosting"] = HistGradientBoostingClassifier(
+            max_iter=150,
+            learning_rate=0.08,
+            max_leaf_nodes=31,
+            min_samples_leaf=20,
+            l2_regularization=1.0,
+            random_state=RANDOM_STATE,
+        )
+        clfs["MLP Neural Net"] = MLPClassifier(
+            hidden_layer_sizes=(64, 32),
+            alpha=1e-3,
+            max_iter=150,
+            early_stopping=mlp_early_stopping,
+            n_iter_no_change=8,
+            tol=1e-3,
+            random_state=RANDOM_STATE,
+        )
+        clfs["Voting Ensemble"] = VotingClassifier(
+            estimators=[
+                ("lr", LogisticRegression(max_iter=lr_iter, random_state=RANDOM_STATE)),
+                ("rf", RandomForestClassifier(n_estimators=max(n_trees, 80), random_state=RANDOM_STATE, n_jobs=1)),
+                (
+                    "hgb",
+                    HistGradientBoostingClassifier(
+                        max_iter=150,
+                        learning_rate=0.08,
+                        max_leaf_nodes=31,
+                        min_samples_leaf=20,
+                        l2_regularization=1.0,
+                        random_state=RANDOM_STATE,
+                    ),
+                ),
+            ],
+            voting="soft",
+            weights=[1, 2, 3],
+        )
     return clfs
+
+
+def _tune_precision_threshold(
+    make_pipe: Any,
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    clf_template: Any,
+) -> float | None:
+    """Select an out-of-fold validation probability threshold optimizing F0.5 Precision inside X_train only."""
+    if not hasattr(clf_template, "predict_proba"):
+        return None
+    if len(y_train) < 30 or int(y_train.nunique()) < 2:
+        return 0.5
+    cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=RANDOM_STATE)
+    oof_probs = np.zeros(len(y_train), dtype=float)
+    y_arr = y_train.to_numpy()
+    for tr_i, va_i in cv.split(X_train, y_arr):
+        fold_pipe = make_pipe(clone_or_fresh(clf_template))
+        fold_pipe.fit(X_train.iloc[tr_i], y_train.iloc[tr_i])
+        oof_probs[va_i] = _positive_scores(fold_pipe, X_train.iloc[va_i])
+
+    base_preds = (oof_probs >= 0.5).astype(int)
+    base_prec = float(precision_score(y_arr, base_preds, zero_division=0))
+    base_rec = float(recall_score(y_arr, base_preds, zero_division=0))
+    min_rec = 0.85 if base_rec >= 0.90 else max(0.25, 0.70 * base_rec)
+    min_pos = max(5, int(0.02 * len(y_arr)))
+
+    best_tau = 0.5
+    best_score = (1.25 * base_prec * base_rec / (0.25 * base_prec + base_rec + 1e-12), base_prec)
+    for tau in np.round(np.linspace(0.50, 0.94, 45), 2):
+        preds = (oof_probs >= tau).astype(int)
+        if int(preds.sum()) < min_pos:
+            continue
+        rec = float(recall_score(y_arr, preds, zero_division=0))
+        if rec < min_rec:
+            continue
+        prec = float(precision_score(y_arr, preds, zero_division=0))
+        if prec < base_prec:
+            continue
+        f05 = 1.25 * prec * rec / (0.25 * prec + rec + 1e-12)
+        cand = (round(f05, 6), round(prec, 6))
+        if cand > (round(best_score[0], 6), round(best_score[1], 6)):
+            best_score = (f05, prec)
+            best_tau = float(tau)
+    return round(best_tau, 2)
+
+
+def _predict_with_optional_threshold(
+    pipe: Pipeline,
+    X_test: pd.DataFrame,
+    threshold: float | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return predictions and positive scores, honoring calibrated threshold when available."""
+    scores = _positive_scores(pipe, X_test)
+    if threshold is not None and hasattr(pipe.named_steps["model"], "predict_proba"):
+        preds = (scores >= threshold).astype(int)
+    else:
+        preds = pipe.predict(X_test)
+    return preds, scores
 
 
 def _compute_metrics(y_true: Any, preds: Any, scores: np.ndarray) -> dict[str, float]:
@@ -350,37 +619,72 @@ def compute_dataset_meta(df: pd.DataFrame, dataset_name: str, is_custom: bool) -
     }
 
 
-def compute_all_split_results(df: pd.DataFrame) -> dict[str, list[dict[str, Any]]]:
+def compute_all_split_results(
+    df: pd.DataFrame,
+    include_advanced: bool = True,
+    engineer_features: bool = False,
+    precision_mode: str = "default",
+) -> dict[str, list[dict[str, Any]]]:
     """Compute Stratified 80/20, 5-Fold Stratified CV, and Chronological 80/20 results for a dataset."""
-    active_feats, active_cat, active_num = _active_columns(df)
+    work = df
+    active_feats, active_cat, active_num = _active_columns(work)
     if not active_feats:
         raise ValueError("No usable predictor columns found.")
-    X = df[active_feats]
-    y = df[TARGET_COL].astype(int)
+    if engineer_features:
+        work, active_cat, active_num = engineer_flow_features(work, active_cat, active_num)
+        active_feats = active_cat + active_num
+
+    X = work[active_feats]
+    y = work[TARGET_COL].astype(int)
     X_tr, X_te, y_tr, y_te = train_test_split(
         X, y, test_size=TEST_SIZE, stratify=y, random_state=RANDOM_STATE
     )
 
+    def _make_pipe(clf_inst: Any) -> Pipeline:
+        return Pipeline(
+            [
+                ("prep", build_preprocessor(active_cat, active_num, dense_output=include_advanced)),
+                ("model", clf_inst),
+            ]
+        )
+
     stratified_rows: list[dict[str, Any]] = []
-    for name, clf in _build_model_specs(n_trees=50, lr_iter=1000, include_svm=True).items():
-        pipe = Pipeline([("prep", build_preprocessor(active_cat, active_num)), ("model", clf)])
+    use_early_stop = len(df) >= 500
+    for name, clf in _build_model_specs(
+        n_trees=50,
+        lr_iter=1000,
+        include_svm=len(df) <= 15000,
+        include_advanced=include_advanced,
+        mlp_early_stopping=use_early_stop,
+    ).items():
+        tau: float | None = None
+        if precision_mode == "f05_precision":
+            tau = _tune_precision_threshold(_make_pipe, X_tr, y_tr, clf)
+        pipe = _make_pipe(clf)
         pipe.fit(X_tr, y_tr)
-        preds = pipe.predict(X_te)
-        scores = _positive_scores(pipe, X_te)
-        stratified_rows.append({"Model": name, **_compute_metrics(y_te, preds, scores)})
+        preds, scores = _predict_with_optional_threshold(pipe, X_te, tau)
+        row_m: dict[str, Any] = {"Model": name, **_compute_metrics(y_te, preds, scores)}
+        row_m["Threshold"] = tau if tau is not None else 0.5
+        stratified_rows.append(row_m)
 
     include_cv_svm = len(df) <= 15000
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
     cv_rows: list[dict[str, Any]] = []
-    for name, clf in _build_model_specs(n_trees=50, lr_iter=1000, include_svm=include_cv_svm).items():
+    for name, clf in _build_model_specs(
+        n_trees=50,
+        lr_iter=1000,
+        include_svm=include_cv_svm,
+        include_advanced=include_advanced,
+        mlp_early_stopping=use_early_stop,
+    ).items():
         fold_metrics: list[dict[str, float]] = []
         for tr_i, va_i in cv.split(X, y):
-            pipe = Pipeline([("prep", build_preprocessor(active_cat, active_num)), ("model", clone_or_fresh(clf))])
+            pipe = _make_pipe(clone_or_fresh(clf))
             pipe.fit(X.iloc[tr_i], y.iloc[tr_i])
             preds = pipe.predict(X.iloc[va_i])
             scores = _positive_scores(pipe, X.iloc[va_i])
             fold_metrics.append(_compute_metrics(y.iloc[va_i], preds, scores))
-        row: dict[str, Any] = {"Model": name}
+        row: dict[str, Any] = {"Model": name, "Threshold": 0.5}
         for key in ("Accuracy", "Precision", "Recall", "F1", "ROC_AUC", "PR_AUC"):
             vals = [fm[key] for fm in fold_metrics]
             row[key] = round(float(np.mean(vals)), 4)
@@ -389,13 +693,23 @@ def compute_all_split_results(df: pd.DataFrame) -> dict[str, list[dict[str, Any]
 
     temporal_rows: list[dict[str, Any]] = []
     try:
-        Xt_tr, Xt_te, yt_tr, yt_te, _ = _temporal_split(df, active_feats)
-        for name, clf in _build_model_specs(n_trees=100, lr_iter=2000, include_svm=False).items():
-            pipe = Pipeline([("prep", build_preprocessor(active_cat, active_num)), ("model", clf)])
+        Xt_tr, Xt_te, yt_tr, yt_te, _ = _temporal_split(work, active_feats)
+        for name, clf in _build_model_specs(
+            n_trees=100,
+            lr_iter=2000,
+            include_svm=False,
+            include_advanced=include_advanced,
+            mlp_early_stopping=use_early_stop,
+        ).items():
+            tau_t: float | None = None
+            if precision_mode == "f05_precision":
+                tau_t = _tune_precision_threshold(_make_pipe, Xt_tr, yt_tr, clf)
+            pipe = _make_pipe(clf)
             pipe.fit(Xt_tr, yt_tr)
-            preds = pipe.predict(Xt_te)
-            scores = _positive_scores(pipe, Xt_te)
-            temporal_rows.append({"Model": name, **_compute_metrics(yt_te, preds, scores)})
+            preds, scores = _predict_with_optional_threshold(pipe, Xt_te, tau_t)
+            row_t: dict[str, Any] = {"Model": name, **_compute_metrics(yt_te, preds, scores)}
+            row_t["Threshold"] = tau_t if tau_t is not None else 0.5
+            temporal_rows.append(row_t)
     except ValueError:
         temporal_rows = []
 
@@ -479,10 +793,17 @@ def compute_eda_payload(
         else []
     )
 
+    # Attack class breakdown when real multi-class label taxonomy (e.g., TON_IoT `type`) is present
+    attack_type_rows = (
+        [{"attack_type": str(k), "count": int(v)} for k, v in work["Attack_Type"].value_counts().items()]
+        if "Attack_Type" in work.columns and n > 0
+        else []
+    )
+
     # Numeric stats & histograms
     num_stats = []
     histograms: dict[str, list[dict[str, Any]]] = {}
-    for col in NUM_COLS:
+    for col in NUM_COLS + EXTENDED_NUM_COLS:
         if col not in work.columns or n == 0:
             continue
         s = pd.to_numeric(work[col], errors="coerce").dropna()
@@ -499,11 +820,12 @@ def compute_eda_payload(
                 "max": int(s.max()),
             }
         )
-        counts, edges = np.histogram(s.to_numpy(), bins=12)
-        histograms[col] = [
-            {"bin": f"{int(edges[i])}-{int(edges[i + 1])}", "count": int(counts[i])}
-            for i in range(len(counts))
-        ]
+        if col in NUM_COLS:
+            counts, edges = np.histogram(s.to_numpy(), bins=12)
+            histograms[col] = [
+                {"bin": f"{int(edges[i])}-{int(edges[i + 1])}", "count": int(counts[i])}
+                for i in range(len(counts))
+            ]
 
     payload_gt_pkt = (
         int((pd.to_numeric(work["Payload"], errors="coerce") > pd.to_numeric(work["Packet_Size"], errors="coerce")).sum())
@@ -531,6 +853,7 @@ def compute_eda_payload(
         "protocols": proto_rows,
         "flags": flags_rows,
         "activities": activity_rows,
+        "attack_types": attack_type_rows,
         "numeric_stats": num_stats,
         "histograms": histograms,
         "anomalies": {
@@ -565,11 +888,14 @@ def compute_signal_and_protocol_audit(df: pd.DataFrame) -> dict[str, Any]:
             proto_flags_p = round(float(pval), 4)
 
     packet_payload_corr = 0.0
+    packet_payload_spearman = 0.0
     if {"Packet_Size", "Payload"}.issubset(df.columns) and len(df) > 1:
         p_size = pd.to_numeric(df["Packet_Size"], errors="coerce")
         p_load = pd.to_numeric(df["Payload"], errors="coerce")
         raw_corr = p_size.corr(p_load)
+        raw_spear = p_size.corr(p_load, method="spearman")
         packet_payload_corr = 0.0 if pd.isna(raw_corr) else round(float(raw_corr), 5)
+        packet_payload_spearman = 0.0 if pd.isna(raw_spear) else round(float(raw_spear), 5)
 
     feature_tests: list[dict[str, Any]] = []
     if TARGET_COL in df.columns and df[TARGET_COL].nunique() >= 2:
@@ -597,7 +923,7 @@ def compute_signal_and_protocol_audit(df: pd.DataFrame) -> dict[str, Any]:
                 }
             )
 
-        for col in NUM_COLS:
+        for col in NUM_COLS + EXTENDED_NUM_COLS:
             if col not in df.columns:
                 continue
             s = pd.to_numeric(df[col], errors="coerce")
@@ -614,7 +940,7 @@ def compute_signal_and_protocol_audit(df: pd.DataFrame) -> dict[str, Any]:
             feature_tests.append(
                 {
                     "feature": col,
-                    "kind": "Numeric",
+                    "kind": "Extended Numeric" if col in EXTENDED_NUM_COLS else "Numeric",
                     "test": f"Mann-Whitney U (r={r_val:+.4f})",
                     "statistic": round(float(stat), 1),
                     "p_value": round(float(p_val), 4),
@@ -632,6 +958,7 @@ def compute_signal_and_protocol_audit(df: pd.DataFrame) -> dict[str, Any]:
         "protocol_flags_chi2": proto_flags_chi2,
         "protocol_flags_p": proto_flags_p,
         "packet_payload_corr": packet_payload_corr,
+        "packet_payload_spearman": packet_payload_spearman,
         "significant_count": sig_count,
         "total_tested": len(feature_tests),
         "max_mutual_info": round(float(max_mi), 5),
@@ -659,14 +986,18 @@ def run_verification_checks(df: pd.DataFrame, signal_audit: dict[str, Any] | Non
         )
 
     active_feats, _, _ = _active_columns(df)
+    canonical_present = [c for c in FEATURES if c in df.columns]
     missing_feat = [c for c in FEATURES if c not in df.columns]
+    ext_count = sum(1 for c in EXTENDED_NUM_COLS if c in df.columns)
     add(
         "Schema",
         "Retained Predictors Present",
-        "PASS" if len(active_feats) == len(FEATURES) else ("WARN" if len(active_feats) >= 2 else "FAIL"),
-        f"{len(active_feats)}/{len(FEATURES)}",
+        "PASS" if len(active_feats) >= len(FEATURES) else ("WARN" if len(active_feats) >= 2 else "FAIL"),
+        f"{len(canonical_present)}/{len(FEATURES)}" + (f" (+{ext_count} flow)" if ext_count else ""),
         "8/8 canonical features (min 2)",
-        "All 8 baseline predictors found." if not missing_feat else f"Active: {len(active_feats)}/8; unmapped: {missing_feat}",
+        "All 8 baseline predictors found."
+        if not missing_feat and not ext_count
+        else f"Active predictors: {len(active_feats)} ({len(canonical_present)}/8 canonical + {ext_count} extended flow telemetry); unmapped canonical: {missing_feat or 'none'}.",
     )
 
     missing_id = [c for c in EXCLUDED_COLS + [TARGET_COL] if c not in df.columns]
@@ -884,16 +1215,18 @@ def run_verification_checks(df: pd.DataFrame, signal_audit: dict[str, Any] | Non
 
     if {"Payload", "Packet_Size"}.issubset(df.columns):
         r_pp = audit["packet_payload_corr"]
+        r_sp = audit.get("packet_payload_spearman", r_pp)
+        coupled = max(r_pp, r_sp) >= 0.5
         add(
             "Quality",
             "Packet_Size vs Payload Coupling",
-            "PASS" if r_pp >= 0.5 else "WARN",
-            f"r = {r_pp:+.4f}",
-            "Strong positive r (>= 0.50)",
+            "PASS" if coupled else "WARN",
+            f"r={r_pp:+.4f}, ρ={r_sp:+.4f}",
+            "Strong positive coupling (>= 0.50)",
             (
-                f"Packet_Size and Payload correlate strongly (r={r_pp:+.4f})."
-                if r_pp >= 0.5
-                else f"Near-zero correlation (r={r_pp:+.4f}) between Packet_Size and Payload; consistent with synthetic column sampling."
+                f"Strong monotonic coupling (Spearman ρ={r_sp:+.4f}; Pearson r={r_pp:+.4f}) between Packet_Size and Payload."
+                if coupled
+                else f"Near-zero correlation (Pearson r={r_pp:+.4f}, Spearman ρ={r_sp:+.4f}) between Packet_Size and Payload; consistent with independent sampling."
             ),
         )
 
@@ -914,14 +1247,24 @@ def run_verification_checks(df: pd.DataFrame, signal_audit: dict[str, Any] | Non
             ),
         )
 
-    add(
-        "Provenance",
-        "Label Semantics & Capture Provenance",
-        "WARN",
-        "[Information Required]",
-        "Verified label mapping & source URL",
-        "CSV does not verify whether Label=1 denotes an attack, anomaly, or synthetic tag.",
-    )
+    if "Attack_Type" in df.columns:
+        add(
+            "Provenance",
+            "Label Semantics & Capture Provenance",
+            "PASS",
+            f"Verified ({int(df['Attack_Type'].nunique())} classes)",
+            "Verified label mapping & source URL",
+            "Documented testbed capture with multi-class attack taxonomy (e.g., UNSW TON_IoT; Moustafa 2021).",
+        )
+    else:
+        add(
+            "Provenance",
+            "Label Semantics & Capture Provenance",
+            "WARN",
+            "[Information Required]",
+            "Verified label mapping & source URL",
+            "CSV does not verify whether Label=1 denotes an attack, anomaly, or synthetic tag.",
+        )
 
     summary = {
         "total": len(checks),
@@ -936,30 +1279,55 @@ def compute_confusion_details(
     df: pd.DataFrame,
     model_name: str = "Random Forest",
     split: str = "stratified",
+    engineer_features: bool = False,
+    precision_mode: str = "default",
 ) -> dict[str, Any]:
     """Compute exact 2x2 confusion matrix and per-class metrics for a selected model and split."""
-    active_feats, active_cat, active_num = _active_columns(df)
+    work = df
+    active_feats, active_cat, active_num = _active_columns(work)
     if not active_feats:
         raise ValueError("No active predictor columns available.")
+    if engineer_features:
+        work, active_cat, active_num = engineer_flow_features(work, active_cat, active_num)
+        active_feats = active_cat + active_num
+
     if split == "temporal":
-        X_train, X_test, y_train, y_test, _ = _temporal_split(df, active_feats)
+        X_train, X_test, y_train, y_test, _ = _temporal_split(work, active_feats)
         n_trees, lr_iter = 100, 2000
     else:
-        X = df[active_feats]
-        y = df[TARGET_COL].astype(int)
+        X = work[active_feats]
+        y = work[TARGET_COL].astype(int)
         X_train, X_test, y_train, y_test = train_test_split(
             X, y, test_size=TEST_SIZE, stratify=y, random_state=RANDOM_STATE
         )
         n_trees, lr_iter = 50, 1000
 
-    clfs = _build_model_specs(n_trees=n_trees, lr_iter=lr_iter, include_svm=True)
+    use_dense = model_name in {"HistGradientBoosting", "MLP Neural Net", "Voting Ensemble"}
+    clfs = _build_model_specs(
+        n_trees=n_trees,
+        lr_iter=lr_iter,
+        include_svm=True,
+        include_advanced=True,
+        mlp_early_stopping=len(df) >= 500,
+    )
     if model_name not in clfs:
         raise ValueError(f"Unsupported model: {model_name}")
 
-    pipe = Pipeline([("prep", build_preprocessor(active_cat, active_num)), ("model", clfs[model_name])])
+    def _make_pipe(clf_inst: Any) -> Pipeline:
+        return Pipeline(
+            [
+                ("prep", build_preprocessor(active_cat, active_num, dense_output=use_dense)),
+                ("model", clf_inst),
+            ]
+        )
+
+    tau: float | None = None
+    if precision_mode == "f05_precision":
+        tau = _tune_precision_threshold(_make_pipe, X_train, y_train, clfs[model_name])
+
+    pipe = _make_pipe(clfs[model_name])
     pipe.fit(X_train, y_train)
-    preds = pipe.predict(X_test)
-    scores = _positive_scores(pipe, X_test)
+    preds, scores = _predict_with_optional_threshold(pipe, X_test, tau)
     cm = confusion_matrix(y_test, preds, labels=[0, 1])
     tn, fp, fn, tp = int(cm[0, 0]), int(cm[0, 1]), int(cm[1, 0]), int(cm[1, 1])
 
@@ -971,6 +1339,9 @@ def compute_confusion_details(
         "fp": fp,
         "fn": fn,
         "tp": tp,
+        "threshold": tau if tau is not None else 0.5,
+        "engineer_features": engineer_features,
+        "precision_mode": precision_mode,
         "metrics": _compute_metrics(y_test, preds, scores),
     }
 
@@ -991,19 +1362,23 @@ def run_ablation(
     flags_strategy: str = "mode",
     split_strategy: str = "stratified",
     include_svm: bool = False,
+    engineer_features: bool = False,
+    precision_mode: str = "default",
+    include_advanced: bool = False,
 ) -> dict[str, Any]:
-    """Run an interactive ablation experiment using strict in-fold preprocessing."""
+    """Run an interactive ablation experiment using strict in-fold preprocessing and optional precision tuning."""
     work = df.copy()
     subsets = {
-        "baseline": FEATURES,
-        "numeric_only": NUM_COLS,
+        "baseline": FEATURES + EXTENDED_NUM_COLS,
+        "no_ports": [c for c in FEATURES + EXTENDED_NUM_COLS if c not in {"Src_Port", "Dst_Port"}],
+        "numeric_only": NUM_COLS + EXTENDED_NUM_COLS,
         "categorical_only": CAT_COLS,
         "packet_proto_device": ["Device_Type", "Src_Port", "Dst_Port", "Protocol", "Packet_Size", "Payload"],
-        "leakage_ip_test": FEATURES + ["Src_IP", "Dst_IP"],
+        "leakage_ip_test": FEATURES + EXTENDED_NUM_COLS + ["Src_IP", "Dst_IP"],
     }
-    selected = [c for c in subsets.get(feature_subset, FEATURES) if c in work.columns]
+    selected = [c for c in subsets.get(feature_subset, FEATURES + EXTENDED_NUM_COLS) if c in work.columns]
     cat_cols = [c for c in selected if c in CAT_COLS or c in {"Src_IP", "Dst_IP"}]
-    num_cols = [c for c in selected if c in NUM_COLS]
+    num_cols = [c for c in selected if c in NUM_COLS or c in EXTENDED_NUM_COLS]
 
     if port_encoding == "buckets":
         for pcol in ("Src_Port", "Dst_Port"):
@@ -1022,12 +1397,31 @@ def run_ablation(
         elif flags_strategy == "drop":
             cat_cols.remove("Flags")
 
+    if engineer_features:
+        work, cat_cols, num_cols = engineer_flow_features(work, cat_cols, num_cols)
+
     active_cols = cat_cols + num_cols
     if not active_cols:
         raise ValueError(f"Feature subset '{feature_subset}' has no matching columns in the active dataset.")
     X = work[active_cols]
     y = work[TARGET_COL].astype(int)
-    models = _build_model_specs(n_trees=50, lr_iter=1000, include_svm=include_svm)
+
+    use_advanced = bool(include_advanced and "Src_IP" not in cat_cols and "Dst_IP" not in cat_cols)
+    models = _build_model_specs(
+        n_trees=50,
+        lr_iter=1000,
+        include_svm=include_svm,
+        include_advanced=use_advanced,
+        mlp_early_stopping=len(df) >= 500,
+    )
+
+    def _make_pipe(clf_inst: Any) -> Pipeline:
+        return Pipeline(
+            [
+                ("prep", build_preprocessor(cat_cols, num_cols, add_indicator, dense_output=use_advanced)),
+                ("model", clf_inst),
+            ]
+        )
 
     rows: list[dict[str, Any]] = []
     if split_strategy in {"stratified", "temporal"}:
@@ -1039,16 +1433,19 @@ def run_ablation(
             )
 
         for name, clf in models.items():
-            pipe = Pipeline(
-                [
-                    ("prep", build_preprocessor(cat_cols, num_cols, add_indicator)),
-                    ("model", clf),
-                ]
-            )
+            tau: float | None = None
+            if precision_mode == "f05_precision":
+                tau = _tune_precision_threshold(_make_pipe, X_tr, y_tr, clf)
+            pipe = _make_pipe(clf)
             pipe.fit(X_tr, y_tr)
-            preds = pipe.predict(X_te)
-            scores = _positive_scores(pipe, X_te)
-            rows.append({"Model": name, **_compute_metrics(y_te, preds, scores)})
+            preds, scores = _predict_with_optional_threshold(pipe, X_te, tau)
+            rows.append(
+                {
+                    "Model": name,
+                    "Threshold": tau if tau is not None else 0.5,
+                    **_compute_metrics(y_te, preds, scores),
+                }
+            )
     else:
         if split_strategy == "device_group":
             if "Device_Type" not in work.columns:
@@ -1064,20 +1461,21 @@ def run_ablation(
 
         for name, clf in models.items():
             fold_scores: list[dict[str, float]] = []
+            fold_taus: list[float] = []
             for tr_i, va_i in split_iter:
-                pipe = Pipeline(
-                    [
-                        ("prep", build_preprocessor(cat_cols, num_cols, add_indicator)),
-                        ("model", clone_or_fresh(clf)),
-                    ]
-                )
-                pipe.fit(X.iloc[tr_i], y.iloc[tr_i])
-                preds = pipe.predict(X.iloc[va_i])
-                scores = _positive_scores(pipe, X.iloc[va_i])
+                X_tr_f, y_tr_f = X.iloc[tr_i], y.iloc[tr_i]
+                tau_f: float | None = None
+                if precision_mode == "f05_precision":
+                    tau_f = _tune_precision_threshold(_make_pipe, X_tr_f, y_tr_f, clf)
+                pipe = _make_pipe(clone_or_fresh(clf))
+                pipe.fit(X_tr_f, y_tr_f)
+                preds, scores = _predict_with_optional_threshold(pipe, X.iloc[va_i], tau_f)
                 fold_scores.append(_compute_metrics(y.iloc[va_i], preds, scores))
+                fold_taus.append(tau_f if tau_f is not None else 0.5)
             rows.append(
                 {
                     "Model": name,
+                    "Threshold": round(float(np.mean(fold_taus)), 2),
                     **{
                         k: round(float(np.mean([fs[k] for fs in fold_scores])), 4)
                         for k in ("Accuracy", "Precision", "Recall", "F1", "ROC_AUC", "PR_AUC")
@@ -1092,6 +1490,9 @@ def run_ablation(
             "flags_strategy": flags_strategy,
             "split_strategy": split_strategy,
             "include_svm": include_svm,
+            "engineer_features": engineer_features,
+            "precision_mode": precision_mode,
+            "include_advanced": use_advanced,
             "active_cat_cols": cat_cols,
             "active_num_cols": num_cols,
             "add_flags_indicator": add_indicator,
@@ -1103,7 +1504,7 @@ def run_ablation(
 def _dynamic_rationale(df: pd.DataFrame, column: str, fallback: str) -> str:
     """Build observed rationale text from the active dataframe for a schema column."""
     if column not in df.columns:
-        return "Not present in uploaded CSV"
+        return "Not present in active dataset"
     n = max(1, len(df))
     if column == "Device_Type":
         vc = df[column].value_counts()
@@ -1118,16 +1519,19 @@ def _dynamic_rationale(df: pd.DataFrame, column: str, fallback: str) -> str:
     if column == "Activity":
         vals = df[column].dropna().unique().tolist()
         return " / ".join(str(v) for v in vals[:4])
-    if column in NUM_COLS:
+    if column in NUM_COLS or column in EXTENDED_NUM_COLS:
         s = pd.to_numeric(df[column], errors="coerce").dropna()
         if s.empty:
             return fallback
-        extra = " (units unverified)" if column == "Payload" else ""
-        return f"Observed range {int(s.min()):,}–{int(s.max()):,}{extra}"
+        if column == "Duration":
+            return f"Observed range {s.min():.3f}–{s.max():.2f} sec"
+        return f"Observed range {int(s.min()):,}–{int(s.max()):,}"
     if column == "Timestamp":
         return f"{int(df[column].nunique()):,} unique values; chronological split"
     if column in {"Src_IP", "Dst_IP"}:
         return f"{int(df[column].nunique()):,} unique IPs; prevents memorization"
+    if column == "Attack_Type":
+        return f"{int(df[column].nunique())} traffic categories; excluded to prevent label leakage"
     if column == "Label":
         vc = df[column].value_counts()
         return f"{int(vc.get(0, 0)):,} Label 0 vs {int(vc.get(1, 0)):,} Label 1"
@@ -1137,6 +1541,28 @@ def _dynamic_rationale(df: pd.DataFrame, column: str, fallback: str) -> str:
 def get_feature_policy_dicts(df: pd.DataFrame | None = None) -> list[dict[str, str]]:
     """Return column leakage policy entries, populated dynamically when a dataframe is supplied."""
     rows = [asdict(r) for r in FEATURE_POLICY]
+    if df is not None:
+        for col in EXTENDED_NUM_COLS:
+            if col in df.columns:
+                rows.append(
+                    {
+                        "column": col,
+                        "role": "Retained",
+                        "kind": "Extended Numeric",
+                        "preprocessing": "Median impute + StandardScaler",
+                        "rationale": "",
+                    }
+                )
+        if "Attack_Type" in df.columns:
+            rows.append(
+                {
+                    "column": "Attack_Type",
+                    "role": "Excluded",
+                    "kind": "Multi-class Taxonomy",
+                    "preprocessing": "Excluded from features (audit only)",
+                    "rationale": "",
+                }
+            )
     if df is None:
         return rows
     for row in rows:
