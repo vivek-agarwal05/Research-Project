@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import pandas as pd
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
@@ -146,10 +146,10 @@ def get_bootstrap() -> dict[str, Any]:
 
 @app.get("/api/eda")
 def get_filtered_eda(
-    device: str = Query("All"),
-    protocol: str = Query("All"),
-    activity: str = Query("All"),
-    flags: str = Query("All"),
+    device: Annotated[str, Query()] = "All",
+    protocol: Annotated[str, Query()] = "All",
+    activity: Annotated[str, Query()] = "All",
+    flags: Annotated[str, Query()] = "All",
 ) -> dict[str, Any]:
     df: pd.DataFrame = _ACTIVE_STATE["df"]
     return compute_eda_payload(df, device=device, protocol=protocol, activity=activity, flags=flags)
@@ -157,8 +157,8 @@ def get_filtered_eda(
 
 @app.get("/api/confusion-matrix")
 def get_confusion_matrix(
-    model: str = Query("Random Forest"),
-    split: str = Query("stratified"),
+    model: Annotated[str, Query()] = "Random Forest",
+    split: Annotated[str, Query()] = "stratified",
 ) -> dict[str, Any]:
     df: pd.DataFrame = _ACTIVE_STATE["df"]
     if not _ACTIVE_STATE["is_custom"] and model == "Random Forest" and split == "stratified":

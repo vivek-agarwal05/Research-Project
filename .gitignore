@@ -25,6 +25,10 @@ __pycache__/
 *.synctex.gz
 *.toc
 
+# Local generated outputs
+my_*.csv
+reproduced_*.csv
+
 # Local editor
 .vscode/
 .idea/
