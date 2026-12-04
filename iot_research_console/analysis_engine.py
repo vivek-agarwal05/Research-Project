@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
@@ -46,8 +47,105 @@ CAT_COLS = ["Device_Type", "Protocol", "Flags", "Activity"]
 NUM_COLS = ["Src_Port", "Dst_Port", "Packet_Size", "Payload"]
 EXCLUDED_COLS = ["Timestamp", "Src_IP", "Dst_IP"]
 TARGET_COL = "Label"
+ALL_CANONICAL_COLS = FEATURES + EXCLUDED_COLS + [TARGET_COL]
 RANDOM_STATE = 42
 TEST_SIZE = 0.2
+
+COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
+    "Label": ("label", "attack", "isattack", "attackcat", "attacklabel", "trafficlabel", "target", "class", "malicious", "anomaly", "intrusion", "y"),
+    "Device_Type": ("devicetype", "device", "devicename", "category", "sensor", "iotdevice"),
+    "Protocol": ("protocol", "proto", "l4proto"),
+    "Flags": ("flags", "tcpflags", "flag", "tcpflag"),
+    "Activity": ("activity", "state", "action", "flowstate", "trafficstate"),
+    "Src_Port": ("srcport", "sport", "sourceport"),
+    "Dst_Port": ("dstport", "dport", "destport", "destinationport"),
+    "Packet_Size": ("packetsize", "pktsize", "packetlength", "pktlen", "totlenfwdpkts", "bytes", "length", "size"),
+    "Payload": ("payload", "payloadbytes", "payloadsize", "databytes"),
+    "Timestamp": ("timestamp", "ts", "time", "datetime", "stime", "date"),
+    "Src_IP": ("srcip", "sourceip", "saddr", "srcaddr", "ipsrc"),
+    "Dst_IP": ("dstip", "destip", "destinationip", "daddr", "dstaddr", "ipdst"),
+}
+
+
+def _norm_col(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.strip().lower())
+
+
+def _active_columns(df: pd.DataFrame) -> tuple[list[str], list[str], list[str]]:
+    """Return active feature, categorical, and numeric column lists present in df."""
+    feats = [c for c in FEATURES if c in df.columns]
+    cats = [c for c in CAT_COLS if c in df.columns]
+    nums = [c for c in NUM_COLS if c in df.columns]
+    return feats, cats, nums
+
+
+def suggest_column_mapping(columns: list[str]) -> dict[str, str | None]:
+    """Heuristically suggest canonical schema mappings for arbitrary uploaded CSV columns."""
+    norm_lookup = {_norm_col(c): c for c in columns}
+    used: set[str] = set()
+    mapping: dict[str, str | None] = {}
+    for canonical in ALL_CANONICAL_COLS:
+        if canonical in columns:
+            mapping[canonical] = canonical
+            used.add(canonical)
+            continue
+        match = None
+        for alias in COLUMN_ALIASES.get(canonical, ()):
+            cand = norm_lookup.get(alias)
+            if cand and cand not in used:
+                match = cand
+                break
+        mapping[canonical] = match
+        if match:
+            used.add(match)
+    return mapping
+
+
+def apply_column_mapping(
+    df: pd.DataFrame,
+    mapping: dict[str, str | None],
+    benign_value: str | None = None,
+) -> pd.DataFrame:
+    """Rename mapped CSV columns to canonical schema names and binarize Label if requested."""
+    rename_map: dict[str, str] = {}
+    selected_src: list[str] = []
+    for canonical in ALL_CANONICAL_COLS:
+        src = mapping.get(canonical)
+        if not src:
+            continue
+        if src not in df.columns:
+            raise ValueError(f"Mapped source column '{src}' for '{canonical}' not found in CSV.")
+        if src in rename_map:
+            raise ValueError(f"Source column '{src}' cannot be mapped to multiple canonical fields.")
+        rename_map[src] = canonical
+        selected_src.append(src)
+
+    mapped_df = df[selected_src].rename(columns=rename_map).copy()
+    if TARGET_COL not in mapped_df.columns:
+        raise ValueError("Mapping must include the binary target column ('Label').")
+
+    raw_lbl = mapped_df[TARGET_COL]
+    num_lbl = pd.to_numeric(raw_lbl, errors="coerce")
+    if benign_value is not None and str(benign_value).strip() != "":
+        if raw_lbl.isna().any():
+            raise ValueError("Mapped target column contains null values.")
+        target_str = raw_lbl.astype(str).str.strip()
+        benign_str = str(benign_value).strip()
+        if benign_str not in set(target_str.unique()):
+            raise ValueError(f"Benign value '{benign_str}' was not found in mapped target column.")
+        mapped_df[TARGET_COL] = np.where(target_str == benign_str, 0, 1).astype(int)
+    elif not num_lbl.isna().any() and set(num_lbl.unique()).issubset({0, 1}):
+        mapped_df[TARGET_COL] = num_lbl.astype(int)
+    else:
+        uniq = [str(v) for v in raw_lbl.dropna().unique().tolist()[:6]]
+        raise ValueError(
+            f"Target column has non-binary values ({uniq}). Select which value represents Benign / Class 0."
+        )
+
+    active_feats, _, _ = _active_columns(mapped_df)
+    if len(active_feats) < 2:
+        raise ValueError("Map at least 2 feature columns (in addition to Label) to run baseline evaluation.")
+    return mapped_df
 
 
 @dataclass(frozen=True)
@@ -254,7 +352,10 @@ def compute_dataset_meta(df: pd.DataFrame, dataset_name: str, is_custom: bool) -
 
 def compute_all_split_results(df: pd.DataFrame) -> dict[str, list[dict[str, Any]]]:
     """Compute Stratified 80/20, 5-Fold Stratified CV, and Chronological 80/20 results for a dataset."""
-    X = df[FEATURES]
+    active_feats, active_cat, active_num = _active_columns(df)
+    if not active_feats:
+        raise ValueError("No usable predictor columns found.")
+    X = df[active_feats]
     y = df[TARGET_COL].astype(int)
     X_tr, X_te, y_tr, y_te = train_test_split(
         X, y, test_size=TEST_SIZE, stratify=y, random_state=RANDOM_STATE
@@ -262,7 +363,7 @@ def compute_all_split_results(df: pd.DataFrame) -> dict[str, list[dict[str, Any]
 
     stratified_rows: list[dict[str, Any]] = []
     for name, clf in _build_model_specs(n_trees=50, lr_iter=1000, include_svm=True).items():
-        pipe = Pipeline([("prep", build_preprocessor()), ("model", clf)])
+        pipe = Pipeline([("prep", build_preprocessor(active_cat, active_num)), ("model", clf)])
         pipe.fit(X_tr, y_tr)
         preds = pipe.predict(X_te)
         scores = _positive_scores(pipe, X_te)
@@ -274,7 +375,7 @@ def compute_all_split_results(df: pd.DataFrame) -> dict[str, list[dict[str, Any]
     for name, clf in _build_model_specs(n_trees=50, lr_iter=1000, include_svm=include_cv_svm).items():
         fold_metrics: list[dict[str, float]] = []
         for tr_i, va_i in cv.split(X, y):
-            pipe = Pipeline([("prep", build_preprocessor()), ("model", clone_or_fresh(clf))])
+            pipe = Pipeline([("prep", build_preprocessor(active_cat, active_num)), ("model", clone_or_fresh(clf))])
             pipe.fit(X.iloc[tr_i], y.iloc[tr_i])
             preds = pipe.predict(X.iloc[va_i])
             scores = _positive_scores(pipe, X.iloc[va_i])
@@ -288,9 +389,9 @@ def compute_all_split_results(df: pd.DataFrame) -> dict[str, list[dict[str, Any]
 
     temporal_rows: list[dict[str, Any]] = []
     try:
-        Xt_tr, Xt_te, yt_tr, yt_te, _ = _temporal_split(df, FEATURES)
+        Xt_tr, Xt_te, yt_tr, yt_te, _ = _temporal_split(df, active_feats)
         for name, clf in _build_model_specs(n_trees=100, lr_iter=2000, include_svm=False).items():
-            pipe = Pipeline([("prep", build_preprocessor()), ("model", clf)])
+            pipe = Pipeline([("prep", build_preprocessor(active_cat, active_num)), ("model", clf)])
             pipe.fit(Xt_tr, yt_tr)
             preds = pipe.predict(Xt_te)
             scores = _positive_scores(pipe, Xt_te)
@@ -332,15 +433,16 @@ def compute_eda_payload(
 ) -> dict[str, Any]:
     """Compute filtered EDA distributions, numeric summary stats, and quality callouts."""
     work = df.copy()
-    work["_flags_disp"] = work["Flags"].fillna("Missing").astype(str)
+    has_flags = "Flags" in work.columns
+    work["_flags_disp"] = work["Flags"].fillna("Missing").astype(str) if has_flags else "N/A"
 
-    if device != "All":
-        work = work[work["Device_Type"] == device]
-    if protocol != "All":
-        work = work[work["Protocol"] == protocol]
-    if activity != "All":
-        work = work[work["Activity"] == activity]
-    if flags != "All":
+    if device != "All" and "Device_Type" in work.columns:
+        work = work[work["Device_Type"].astype(str) == device]
+    if protocol != "All" and "Protocol" in work.columns:
+        work = work[work["Protocol"].astype(str) == protocol]
+    if activity != "All" and "Activity" in work.columns:
+        work = work[work["Activity"].astype(str) == activity]
+    if flags != "All" and has_flags:
         work = work[work["_flags_disp"] == flags]
 
     n = int(len(work))
@@ -417,10 +519,10 @@ def compute_eda_payload(
 
     return {
         "filter_options": {
-            "devices": ["All"] + sorted(df["Device_Type"].dropna().unique().tolist()),
-            "protocols": ["All"] + sorted(df["Protocol"].dropna().unique().tolist()),
-            "activities": ["All"] + sorted(df["Activity"].dropna().unique().tolist()),
-            "flags": ["All"] + sorted(df["Flags"].dropna().unique().tolist()) + ["Missing"],
+            "devices": ["All"] + (sorted(df["Device_Type"].dropna().astype(str).unique().tolist()) if "Device_Type" in df.columns else []),
+            "protocols": ["All"] + (sorted(df["Protocol"].dropna().astype(str).unique().tolist()) if "Protocol" in df.columns else []),
+            "activities": ["All"] + (sorted(df["Activity"].dropna().astype(str).unique().tolist()) if "Activity" in df.columns else []),
+            "flags": ["All"] + (sorted(df["Flags"].dropna().astype(str).unique().tolist()) + ["Missing"] if "Flags" in df.columns else []),
         },
         "filtered_rows": n,
         "total_rows": int(len(df)),
@@ -556,14 +658,15 @@ def run_verification_checks(df: pd.DataFrame, signal_audit: dict[str, Any] | Non
             }
         )
 
+    active_feats, _, _ = _active_columns(df)
     missing_feat = [c for c in FEATURES if c not in df.columns]
     add(
         "Schema",
-        "8 Retained Features Present",
-        "PASS" if not missing_feat else "FAIL",
-        f"{len(FEATURES) - len(missing_feat)}/{len(FEATURES)}",
-        "8/8 required features",
-        "All 8 baseline predictors found." if not missing_feat else f"Missing: {missing_feat}",
+        "Retained Predictors Present",
+        "PASS" if len(active_feats) == len(FEATURES) else ("WARN" if len(active_feats) >= 2 else "FAIL"),
+        f"{len(active_feats)}/{len(FEATURES)}",
+        "8/8 canonical features (min 2)",
+        "All 8 baseline predictors found." if not missing_feat else f"Active: {len(active_feats)}/8; unmapped: {missing_feat}",
     )
 
     missing_id = [c for c in EXCLUDED_COLS + [TARGET_COL] if c not in df.columns]
@@ -718,8 +821,8 @@ def run_verification_checks(df: pd.DataFrame, signal_audit: dict[str, Any] | Non
         )
 
     # Split & leakage checks
-    if not missing_feat and TARGET_COL in df.columns and n >= 20:
-        X, y = df[FEATURES], df[TARGET_COL].astype(int)
+    if len(active_feats) >= 2 and TARGET_COL in df.columns and n >= 20:
+        X, y = df[active_feats], df[TARGET_COL].astype(int)
         X_tr, X_te, y_tr, y_te = train_test_split(
             X, y, test_size=TEST_SIZE, stratify=y, random_state=RANDOM_STATE
         )
@@ -835,11 +938,14 @@ def compute_confusion_details(
     split: str = "stratified",
 ) -> dict[str, Any]:
     """Compute exact 2x2 confusion matrix and per-class metrics for a selected model and split."""
+    active_feats, active_cat, active_num = _active_columns(df)
+    if not active_feats:
+        raise ValueError("No active predictor columns available.")
     if split == "temporal":
-        X_train, X_test, y_train, y_test, _ = _temporal_split(df, FEATURES)
+        X_train, X_test, y_train, y_test, _ = _temporal_split(df, active_feats)
         n_trees, lr_iter = 100, 2000
     else:
-        X = df[FEATURES]
+        X = df[active_feats]
         y = df[TARGET_COL].astype(int)
         X_train, X_test, y_train, y_test = train_test_split(
             X, y, test_size=TEST_SIZE, stratify=y, random_state=RANDOM_STATE
@@ -850,7 +956,7 @@ def compute_confusion_details(
     if model_name not in clfs:
         raise ValueError(f"Unsupported model: {model_name}")
 
-    pipe = Pipeline([("prep", build_preprocessor()), ("model", clfs[model_name])])
+    pipe = Pipeline([("prep", build_preprocessor(active_cat, active_num)), ("model", clfs[model_name])])
     pipe.fit(X_train, y_train)
     preds = pipe.predict(X_test)
     scores = _positive_scores(pipe, X_test)
@@ -884,6 +990,7 @@ def run_ablation(
     port_encoding: str = "numeric",
     flags_strategy: str = "mode",
     split_strategy: str = "stratified",
+    include_svm: bool = False,
 ) -> dict[str, Any]:
     """Run an interactive ablation experiment using strict in-fold preprocessing."""
     work = df.copy()
@@ -916,9 +1023,11 @@ def run_ablation(
             cat_cols.remove("Flags")
 
     active_cols = cat_cols + num_cols
+    if not active_cols:
+        raise ValueError(f"Feature subset '{feature_subset}' has no matching columns in the active dataset.")
     X = work[active_cols]
     y = work[TARGET_COL].astype(int)
-    models = _build_model_specs(n_trees=50, lr_iter=1000, include_svm=False)
+    models = _build_model_specs(n_trees=50, lr_iter=1000, include_svm=include_svm)
 
     rows: list[dict[str, Any]] = []
     if split_strategy in {"stratified", "temporal"}:
@@ -942,6 +1051,8 @@ def run_ablation(
             rows.append({"Model": name, **_compute_metrics(y_te, preds, scores)})
     else:
         if split_strategy == "device_group":
+            if "Device_Type" not in work.columns:
+                raise ValueError("Device-grouped split requires a mapped 'Device_Type' column.")
             n_groups = int(work["Device_Type"].nunique())
             if n_groups < 2:
                 raise ValueError("Device-grouped split requires at least 2 Device_Type groups.")
@@ -980,6 +1091,7 @@ def run_ablation(
             "port_encoding": port_encoding,
             "flags_strategy": flags_strategy,
             "split_strategy": split_strategy,
+            "include_svm": include_svm,
             "active_cat_cols": cat_cols,
             "active_num_cols": num_cols,
             "add_flags_indicator": add_indicator,

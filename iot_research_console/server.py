@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from analysis_engine import (
+    ALL_CANONICAL_COLS,
     FEATURES,
     TARGET_COL,
+    _active_columns,
+    apply_column_mapping,
     compute_all_split_results,
     compute_confusion_details,
     compute_dataset_meta,
@@ -24,6 +28,7 @@ from analysis_engine import (
     load_default_datasets,
     run_ablation,
     run_verification_checks,
+    suggest_column_mapping,
 )
 from research_content import (
     FINDINGS_AND_LIMITATIONS,
@@ -89,6 +94,20 @@ class AblationRequest(BaseModel):
     port_encoding: str = "numeric"
     flags_strategy: str = "mode"
     split_strategy: str = "stratified"
+    include_svm: bool = False
+
+
+async def _parse_uploaded_csv(file: UploadFile) -> tuple[pd.DataFrame, str]:
+    raw = await file.read()
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds 50 MB size limit.")
+    filename = file.filename or "uploaded.csv"
+    try:
+        compression = "gzip" if filename.endswith(".gz") else None
+        df = pd.read_csv(io.BytesIO(raw), compression=compression)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {exc}") from exc
+    return df, filename
 
 
 @app.get("/")
@@ -171,6 +190,7 @@ def post_ablation(req: AblationRequest) -> dict[str, Any]:
             port_encoding=req.port_encoding,
             flags_strategy=req.flags_strategy,
             split_strategy=req.split_strategy,
+            include_svm=req.include_svm,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -188,24 +208,63 @@ def post_ablation(req: AblationRequest) -> dict[str, Any]:
     return {**res, "audit_log": _ACTIVE_STATE["audit_log"][:25]}
 
 
-@app.post("/api/upload")
-async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
-    raw = await file.read()
-    if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Uploaded file exceeds 50 MB size limit.")
-    filename = file.filename or "uploaded.csv"
-    try:
-        compression = "gzip" if filename.endswith(".gz") else None
-        df = pd.read_csv(io.BytesIO(raw), compression=compression)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {exc}") from exc
+@app.post("/api/preview-columns")
+async def preview_columns(file: UploadFile = File(...)) -> dict[str, Any]:
+    df, filename = await _parse_uploaded_csv(file)
+    cols = df.columns.tolist()
+    suggested = suggest_column_mapping(cols)
 
-    missing = [c for c in FEATURES + [TARGET_COL] if c not in df.columns]
-    if missing:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Uploaded dataset is missing required columns: {missing}",
-        )
+    exact_cols = all(c in cols for c in FEATURES + [TARGET_COL])
+    exact_binary = False
+    if exact_cols:
+        lbl = pd.to_numeric(df[TARGET_COL], errors="coerce")
+        exact_binary = bool(not lbl.isna().any() and set(lbl.unique()).issubset({0, 1}))
+
+    target_candidates: dict[str, list[str]] = {}
+    for c in cols:
+        nuniq = int(df[c].nunique(dropna=True))
+        if 2 <= nuniq <= 25:
+            target_candidates[c] = [str(v) for v in df[c].dropna().unique().tolist()[:20]]
+
+    return {
+        "filename": filename,
+        "rows": int(len(df)),
+        "cols": int(df.shape[1]),
+        "columns": cols,
+        "canonical_fields": ALL_CANONICAL_COLS,
+        "suggested_mapping": suggested,
+        "exact_schema_ready": bool(exact_cols and exact_binary),
+        "target_candidates": target_candidates,
+    }
+
+
+@app.post("/api/upload")
+async def upload_dataset(
+    file: UploadFile = File(...),
+    mapping_json: str | None = Form(None),
+    benign_value: str | None = Form(None),
+) -> dict[str, Any]:
+    df, filename = await _parse_uploaded_csv(file)
+
+    if mapping_json:
+        try:
+            mapping = json.loads(mapping_json)
+            if not isinstance(mapping, dict):
+                raise ValueError("Column mapping must be a JSON object.")
+            df = apply_column_mapping(df, mapping, benign_value=benign_value)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        missing = [c for c in FEATURES + [TARGET_COL] if c not in df.columns]
+        if missing:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Uploaded dataset is missing required columns: {missing}",
+            )
+
+    active_feats, _, _ = _active_columns(df)
+    if len(active_feats) < 2:
+        raise HTTPException(status_code=400, detail="At least 2 feature columns must be present/mapped.")
 
     if len(df) < 25:
         raise HTTPException(status_code=400, detail="Uploaded dataset must contain at least 25 rows.")
@@ -222,8 +281,12 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Failed to evaluate uploaded dataset: {exc}") from exc
 
-    flags_na = int(df["Flags"].isna().sum())
-    pay_gt = int((pd.to_numeric(df["Payload"], errors="coerce") > pd.to_numeric(df["Packet_Size"], errors="coerce")).sum())
+    flags_na = int(df["Flags"].isna().sum()) if "Flags" in df.columns else 0
+    pay_gt = (
+        int((pd.to_numeric(df["Payload"], errors="coerce") > pd.to_numeric(df["Packet_Size"], errors="coerce")).sum())
+        if {"Payload", "Packet_Size"}.issubset(df.columns)
+        else 0
+    )
     sig_audit = compute_signal_and_protocol_audit(df)
     top_strat = max(new_results["stratified"], key=lambda r: r["ROC_AUC"])
 
@@ -232,7 +295,7 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
     _ACTIVE_STATE["is_custom"] = True
     _ACTIVE_STATE["results"] = new_results
     _ACTIVE_STATE["audit_log"] = [
-        {"ts": "UPLOAD", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded custom dataset {filename} ({len(df):,} × {df.shape[1]})"},
+        {"ts": "UPLOAD", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded custom dataset {filename} ({len(df):,} × {df.shape[1]}, {len(active_feats)}/8 features)"},
         {"ts": "EVAL", "level": "INFO", "source": "model_runner", "msg": f"Recomputed splits: best Stratified ROC-AUC {top_strat['ROC_AUC']:.4f} ({top_strat['Model']})"},
         {"ts": "SIGNAL", "level": "INFO" if sig_audit["significant_count"] > 0 else "WARN", "source": "signal_audit", "msg": f"{sig_audit['significant_count']}/{sig_audit['total_tested']} features p < 0.05 (max MI {sig_audit['max_mutual_info']:.4f})"},
         {"ts": "AUDIT", "level": "WARN" if (flags_na or pay_gt or sig_audit["udp_with_tcp_flags"]) else "INFO", "source": "physical_audit", "msg": f"Payload > Pkt_Size: {pay_gt:,} | UDP w/ TCP Flags: {sig_audit['udp_with_tcp_flags']:,} | Missing Flags: {flags_na:,}"},

@@ -310,9 +310,12 @@
     const bestBase = results.stratified.reduce((a, b) => (b.ROC_AUC > a.ROC_AUC ? b : a), results.stratified[0]);
     const bestCv = results.cv5.reduce((a, b) => (b.Accuracy > a.Accuracy ? b : a), results.cv5[0]);
     const flagsPct = (eda.anomalies.flags_missing / Math.max(1, eda.total_rows)) * 100;
-    const devDelta = dataset_meta.device_uniform
-      ? `${dataset_meta.device_count} devices × ${dataset_meta.device_min.toLocaleString()} rows`
-      : `${dataset_meta.device_count} devices (${dataset_meta.device_min.toLocaleString()}–${dataset_meta.device_max.toLocaleString()} rows)`;
+    const devDelta =
+      dataset_meta.device_count === 0
+        ? "No Device_Type mapped"
+        : dataset_meta.device_uniform
+          ? `${dataset_meta.device_count} devices × ${dataset_meta.device_min.toLocaleString()} rows`
+          : `${dataset_meta.device_count} devices (${dataset_meta.device_min.toLocaleString()}–${dataset_meta.device_max.toLocaleString()} rows)`;
     const baseSig = classifySignal(bestBase.ROC_AUC);
     const cvSig = classifySignal(bestCv.ROC_AUC);
 
@@ -765,22 +768,26 @@
 
     // Render SVG 2: Device Breakdown
     const devHost = document.getElementById("eda-svg-dev");
-    const svg2 = svgEl("svg", { viewBox: "0 0 480 265" });
-    const maxDev = Math.max(1, ...eda.devices.map((d) => d.total));
-    eda.devices.forEach((d, i) => {
-      const y = 10 + i * 25;
-      const w0 = (d.label0 / maxDev) * 220;
-      const w1 = (d.label1 / maxDev) * 220;
-      svg2.appendChild(svgEl("text", { x: 4, y: y + 13, fill: "#94a3b8", "font-size": 10.5 }, d.device));
-      const r0 = svgEl("rect", { x: 145, y, width: Math.max(1, w0), height: 16, rx: 3, fill: "#34d399" });
-      attachTooltip(r0, `${d.device} Label 0: ${d.label0}`);
-      const r1 = svgEl("rect", { x: 145 + w0 + 1, y, width: Math.max(1, w1), height: 16, rx: 3, fill: "#eab308" });
-      attachTooltip(r1, `${d.device} Label 1: ${d.label1}`);
-      svg2.appendChild(r0);
-      svg2.appendChild(r1);
-      svg2.appendChild(svgEl("text", { x: 145 + w0 + w1 + 8, y: y + 12, fill: "#edf2f7", "font-size": 10, "font-family": "monospace" }, `${d.label0}/${d.label1}`));
-    });
-    devHost.appendChild(svg2);
+    if (!eda.devices.length) {
+      devHost.innerHTML = `<p class="view-sub">No <code>Device_Type</code> column mapped in current dataset.</p>`;
+    } else {
+      const svg2 = svgEl("svg", { viewBox: "0 0 480 265" });
+      const maxDev = Math.max(1, ...eda.devices.map((d) => d.total));
+      eda.devices.slice(0, 10).forEach((d, i) => {
+        const y = 10 + i * 25;
+        const w0 = (d.label0 / maxDev) * 220;
+        const w1 = (d.label1 / maxDev) * 220;
+        svg2.appendChild(svgEl("text", { x: 4, y: y + 13, fill: "#94a3b8", "font-size": 10.5 }, d.device));
+        const r0 = svgEl("rect", { x: 145, y, width: Math.max(1, w0), height: 16, rx: 3, fill: "#34d399" });
+        attachTooltip(r0, `${d.device} Label 0: ${d.label0}`);
+        const r1 = svgEl("rect", { x: 145 + w0 + 1, y, width: Math.max(1, w1), height: 16, rx: 3, fill: "#eab308" });
+        attachTooltip(r1, `${d.device} Label 1: ${d.label1}`);
+        svg2.appendChild(r0);
+        svg2.appendChild(r1);
+        svg2.appendChild(svgEl("text", { x: 145 + w0 + w1 + 8, y: y + 12, fill: "#edf2f7", "font-size": 10, "font-family": "monospace" }, `${d.label0}/${d.label1}`));
+      });
+      devHost.appendChild(svg2);
+    }
 
     document.getElementById("eda-dev").addEventListener("change", (e) => { state.edaFilters.device = e.target.value; refreshEda(); });
     document.getElementById("eda-proto").addEventListener("change", (e) => { state.edaFilters.protocol = e.target.value; refreshEda(); });
@@ -1082,12 +1089,17 @@
   }
 
   function renderAblation(host) {
+    const baselineRows = state.boot.results.stratified || [];
+    const baseBestAuc = baselineRows.length
+      ? Math.max(...baselineRows.map((r) => Number(r.ROC_AUC) || 0))
+      : 0.5;
+
     host.innerHTML = `
       <div class="view-header">
         <div>
           <p class="view-kicker">INTERACTIVE ABLATION LAB · SCIKIT-LEARN BACKEND</p>
           <h1 class="view-title">Controlled Feature &amp; Encoding Ablation Runner</h1>
-          <p class="view-sub">Run live experiments in Python with strict in-fold preprocessing and compare against the ~0.50 baseline.</p>
+          <p class="view-sub">Run live experiments in Python with strict in-fold preprocessing and compare against the ${baseBestAuc.toFixed(4)} baseline ROC-AUC.</p>
         </div>
       </div>
 
@@ -1096,10 +1108,10 @@
           <div class="field-group">
             <label for="ab-subset">Feature Subset</label>
             <select id="ab-subset">
-              <option value="baseline">Baseline (8 features)</option>
-              <option value="numeric_only">Numeric Only (4 features)</option>
-              <option value="categorical_only">Categorical Only (4 features)</option>
-              <option value="packet_proto_device">Packet + Protocol + Device (6)</option>
+              <option value="baseline">Baseline (All mapped features)</option>
+              <option value="numeric_only">Numeric Only (Ports, Size, Payload)</option>
+              <option value="categorical_only">Categorical Only (Device, Proto, Flags, Activity)</option>
+              <option value="packet_proto_device">Packet + Protocol + Device</option>
               <option value="leakage_ip_test">Leakage Stress Test (+ Src_IP, Dst_IP)</option>
             </select>
           </div>
@@ -1129,15 +1141,19 @@
             </select>
           </div>
         </form>
+        <label class="checkbox-inline" for="ab-svm">
+          <input type="checkbox" id="ab-svm">
+          <span>Include RBF SVM (slower on &gt;10k rows or 5-fold CV)</span>
+        </label>
         <div class="btn-row">
           <button type="button" class="btn-primary" id="run-ablation-btn">Run Ablation Experiment</button>
         </div>
-        <div id="ablation-status" class="view-sub"></div>
+        <div id="ablation-status" class="view-sub" role="status" aria-live="polite"></div>
       </article>
 
       <div id="ablation-results-host" class="mt-md"></div>`;
 
-    if (state.lastAblation) renderAblationOutput();
+    if (state.lastAblation || state.ablationHistory.length) renderAblationOutput();
 
     document.getElementById("run-ablation-btn").addEventListener("click", async () => {
       const btn = document.getElementById("run-ablation-btn");
@@ -1150,6 +1166,7 @@
           port_encoding: document.getElementById("ab-port").value,
           flags_strategy: document.getElementById("ab-flags").value,
           split_strategy: document.getElementById("ab-split").value,
+          include_svm: document.getElementById("ab-svm").checked,
         };
         const res = await fetch("/api/ablation", {
           method: "POST",
@@ -1157,14 +1174,25 @@
           body: JSON.stringify(body),
         });
         const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || "Ablation failed");
+        }
         state.lastAblation = data;
         state.boot.audit_log = data.audit_log;
         const top = data.results.reduce((a, b) => (b.ROC_AUC > a.ROC_AUC ? b : a), data.results[0]);
-        state.ablationHistory.unshift({ ...body, top_model: top.Model, accuracy: top.Accuracy, roc_auc: top.ROC_AUC });
+        state.ablationHistory.unshift({
+          run: state.ablationHistory.length + 1,
+          ...body,
+          top_model: top.Model,
+          accuracy: top.Accuracy,
+          roc_auc: top.ROC_AUC,
+          delta_auc: Number((top.ROC_AUC - baseBestAuc).toFixed(4)),
+          results: data.results,
+        });
         statusEl.textContent = `Completed (${body.split_strategy}): Top ROC-AUC ${top.ROC_AUC.toFixed(4)} (${top.Model})`;
         renderAblationOutput();
       } catch (err) {
-        statusEl.textContent = `Ablation error: ${err}`;
+        statusEl.textContent = `Ablation error: ${err.message || err}`;
       } finally {
         btn.disabled = false;
       }
@@ -1173,43 +1201,196 @@
 
   function renderAblationOutput() {
     const outHost = document.getElementById("ablation-results-host");
-    if (!outHost || !state.lastAblation) return;
-    const { config, results } = state.lastAblation;
+    if (!outHost || (!state.lastAblation && !state.ablationHistory.length)) return;
 
-    outHost.innerHTML = `
-      <div tabindex="0" role="region" aria-labelledby="ab-cap" class="table-wrapper">
-        <table class="data-table">
-          <caption id="ab-cap">Live ablation experiment results</caption>
-          <thead>
-            <tr>
-              <th scope="col">Model</th>
-              <th scope="col" class="num">Accuracy</th>
-              <th scope="col" class="num">Precision</th>
-              <th scope="col" class="num">Recall</th>
-              <th scope="col" class="num">F1</th>
-              <th scope="col" class="num">ROC-AUC</th>
-              <th scope="col" class="num">PR-AUC</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${results
-              .map(
-                (r) => `
+    const baselineRows = state.boot.results.stratified || [];
+    const baseByModel = Object.fromEntries(baselineRows.map((r) => [r.Model, Number(r.ROC_AUC) || 0]));
+    const baseBestAuc = baselineRows.length ? Math.max(...Object.values(baseByModel)) : 0.5;
+
+    const formatDelta = (d) => {
+      const cls = d > 0.002 ? "delta-pos" : d < -0.002 ? "delta-neg" : "delta-flat";
+      const sign = d > 0 ? "+" : "";
+      return `<span class="${cls}">${sign}${d.toFixed(4)}</span>`;
+    };
+
+    let currentHtml = "";
+    if (state.lastAblation) {
+      const { config, results } = state.lastAblation;
+      currentHtml = `
+        <div tabindex="0" role="region" aria-labelledby="ab-cap" class="table-wrapper">
+          <table class="data-table">
+            <caption id="ab-cap">Live ablation experiment results</caption>
+            <thead>
               <tr>
-                <th scope="row">${esc(r.Model)}</th>
-                <td class="num" data-label="Accuracy">${r.Accuracy.toFixed(4)}</td>
-                <td class="num" data-label="Precision">${r.Precision.toFixed(4)}</td>
-                <td class="num" data-label="Recall">${r.Recall.toFixed(4)}</td>
-                <td class="num" data-label="F1">${r.F1.toFixed(4)}</td>
-                <td class="num" data-label="ROC-AUC">${r.ROC_AUC.toFixed(4)}</td>
-                <td class="num" data-label="PR-AUC">${r.PR_AUC.toFixed(4)}</td>
-              </tr>`
-              )
-              .join("")}
-          </tbody>
-        </table>
-      </div>
-      <p class="view-sub mt-md">Active categoricals: <code>${esc(config.active_cat_cols.join(", "))}</code> · Active numerics: <code>${esc(config.active_num_cols.join(", "))}</code></p>`;
+                <th scope="col">Model</th>
+                <th scope="col" class="num">Accuracy</th>
+                <th scope="col" class="num">Precision</th>
+                <th scope="col" class="num">Recall</th>
+                <th scope="col" class="num">F1</th>
+                <th scope="col" class="num">ROC-AUC</th>
+                <th scope="col" class="num">Δ Base AUC</th>
+                <th scope="col" class="num">PR-AUC</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${results
+                .map((r) => {
+                  const baseVal = baseByModel[r.Model] ?? baseBestAuc;
+                  const delta = Number(r.ROC_AUC) - baseVal;
+                  return `
+                  <tr>
+                    <th scope="row">${esc(r.Model)}</th>
+                    <td class="num" data-label="Accuracy">${r.Accuracy.toFixed(4)}</td>
+                    <td class="num" data-label="Precision">${r.Precision.toFixed(4)}</td>
+                    <td class="num" data-label="Recall">${r.Recall.toFixed(4)}</td>
+                    <td class="num" data-label="F1">${r.F1.toFixed(4)}</td>
+                    <td class="num" data-label="ROC-AUC">${r.ROC_AUC.toFixed(4)}</td>
+                    <td class="num" data-label="Δ Base AUC">${formatDelta(delta)}</td>
+                    <td class="num" data-label="PR-AUC">${r.PR_AUC.toFixed(4)}</td>
+                  </tr>`;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+        <p class="view-sub mt-md">Active categoricals: <code>${esc(config.active_cat_cols.join(", ") || "none")}</code> · Active numerics: <code>${esc(config.active_num_cols.join(", ") || "none")}</code></p>`;
+    }
+
+    let historyHtml = "";
+    if (state.ablationHistory.length) {
+      historyHtml = `
+        <article class="card mt-md">
+          <div class="card-head">
+            <h2 class="card-title">Ablation Run Comparison History (${state.ablationHistory.length})</h2>
+            <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+              <button type="button" class="btn-secondary" id="ab-export-csv">Export CSV</button>
+              <button type="button" class="btn-secondary" id="ab-export-json">Export JSON</button>
+              <button type="button" class="btn-secondary" id="ab-clear-history">Clear</button>
+            </div>
+          </div>
+          <div id="ablation-history-svg" class="svg-host"></div>
+          <div tabindex="0" role="region" aria-labelledby="ab-hist-cap" class="table-wrapper mt-md">
+            <table class="data-table">
+              <caption id="ab-hist-cap">Side-by-side ablation run comparison</caption>
+              <thead>
+                <tr>
+                  <th scope="col">#</th>
+                  <th scope="col">Subset</th>
+                  <th scope="col">Ports</th>
+                  <th scope="col">Flags</th>
+                  <th scope="col">Split</th>
+                  <th scope="col">Top Model</th>
+                  <th scope="col" class="num">Accuracy</th>
+                  <th scope="col" class="num">ROC-AUC</th>
+                  <th scope="col" class="num">Δ Base AUC</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${state.ablationHistory
+                  .map(
+                    (h) => `
+                  <tr>
+                    <th scope="row" class="mono">#${h.run}</th>
+                    <td data-label="Subset"><code>${esc(h.feature_subset)}</code></td>
+                    <td data-label="Ports">${esc(h.port_encoding)}</td>
+                    <td data-label="Flags">${esc(h.flags_strategy)}</td>
+                    <td data-label="Split">${esc(h.split_strategy)}${h.include_svm ? " +SVM" : ""}</td>
+                    <td data-label="Top Model">${esc(h.top_model)}</td>
+                    <td class="num" data-label="Accuracy">${Number(h.accuracy).toFixed(4)}</td>
+                    <td class="num" data-label="ROC-AUC">${Number(h.roc_auc).toFixed(4)}</td>
+                    <td class="num" data-label="Δ Base AUC">${formatDelta(Number(h.delta_auc))}</td>
+                  </tr>`
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </article>`;
+    }
+
+    outHost.innerHTML = currentHtml + historyHtml;
+
+    if (state.ablationHistory.length) {
+      const histHost = document.getElementById("ablation-history-svg");
+      const runs = [...state.ablationHistory].slice(0, 10).reverse();
+      const width = 680;
+      const height = 195;
+      const margin = { top: 20, right: 20, bottom: 32, left: 48 };
+      const plotW = width - margin.left - margin.right;
+      const plotH = height - margin.top - margin.bottom;
+      const peak = Math.max(0.58, baseBestAuc, ...runs.map((r) => Number(r.roc_auc)));
+      const yMax = peak <= 0.62 ? 0.65 : peak <= 0.82 ? 0.85 : 1.05;
+      const yToPx = (v) => margin.top + plotH - (Math.min(yMax, Math.max(0, v)) / yMax) * plotH;
+
+      const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}` });
+      [0, 0.5, baseBestAuc].forEach((tick, ti) => {
+        const y = yToPx(tick);
+        const isBase = ti === 2;
+        svg.appendChild(
+          svgEl("line", {
+            x1: margin.left,
+            y1: y,
+            x2: width - margin.right,
+            y2: y,
+            stroke: isBase ? "#34d399" : tick === 0.5 ? "#eab308" : "#23292e",
+            "stroke-dasharray": isBase || tick === 0.5 ? "5 4" : "none",
+            "stroke-width": isBase ? 1.5 : 1,
+          })
+        );
+        if (!isBase) {
+          svg.appendChild(svgEl("text", { x: margin.left - 8, y: y + 4, "text-anchor": "end", fill: "#8a949e", "font-size": 10, "font-family": "monospace" }, tick.toFixed(1)));
+        }
+      });
+
+      const slotW = plotW / Math.max(1, runs.length);
+      const barW = Math.min(48, slotW * 0.52);
+      runs.forEach((h, idx) => {
+        const cx = margin.left + idx * slotW + slotW / 2;
+        const top = yToPx(h.roc_auc);
+        const rect = svgEl("rect", {
+          x: cx - barW / 2,
+          y: top,
+          width: barW,
+          height: Math.max(2, yToPx(0) - top),
+          rx: 4,
+          fill: h.roc_auc > baseBestAuc + 0.002 ? "#34d399" : "#60a5fa",
+        });
+        attachTooltip(rect, `Run #${h.run}: ${h.feature_subset} | ${h.port_encoding} | ${h.flags_strategy} | ${h.split_strategy} -> ${h.roc_auc.toFixed(4)} (${h.top_model})`);
+        svg.appendChild(rect);
+        svg.appendChild(svgEl("text", { x: cx, y: top - 5, "text-anchor": "middle", fill: "#edf2f7", "font-size": 9.5, "font-family": "monospace" }, h.roc_auc.toFixed(4)));
+        svg.appendChild(svgEl("text", { x: cx, y: height - 10, "text-anchor": "middle", fill: "#8a949e", "font-size": 10, "font-family": "monospace" }, `#${h.run}`));
+      });
+      histHost.appendChild(svg);
+
+      document.getElementById("ab-export-csv").addEventListener("click", () => {
+        const header = "run,feature_subset,port_encoding,flags_strategy,split_strategy,include_svm,top_model,accuracy,roc_auc,delta_base_auc";
+        const lines = state.ablationHistory.map((h) =>
+          [h.run, h.feature_subset, h.port_encoding, h.flags_strategy, h.split_strategy, h.include_svm, `"${h.top_model}"`, h.accuracy, h.roc_auc, h.delta_auc].join(",")
+        );
+        const blob = new Blob([[header, ...lines].join("\n")], { type: "text/csv" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "iot_ablation_history.csv";
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      document.getElementById("ab-export-json").addEventListener("click", () => {
+        const blob = new Blob([JSON.stringify(state.ablationHistory, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "iot_ablation_history.json";
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      document.getElementById("ab-clear-history").addEventListener("click", () => {
+        state.ablationHistory = [];
+        renderAblationOutput();
+      });
+    }
   }
 
   function renderFindings(host) {
@@ -1375,10 +1556,44 @@
       if (match) setView(match.view);
     });
 
-    // CSV upload
+    // CSV upload & flexible external schema mapping dialog
     const fileInput = document.getElementById("csv-file-input");
     const uploadBtn = document.getElementById("upload-csv-btn");
     const resetBtn = document.getElementById("reset-csv-btn");
+    const mapDialog = document.getElementById("csv-map-dialog");
+    const mapMeta = document.getElementById("csv-map-meta");
+    const mapLabelSelect = document.getElementById("map-col-Label");
+    const mapBenignWrap = document.getElementById("map-benign-wrap");
+    const mapBenignSelect = document.getElementById("map-benign-value");
+    const mapFieldsHost = document.getElementById("csv-map-fields");
+    const mapError = document.getElementById("csv-map-error");
+    const mapApplyBtn = document.getElementById("csv-map-apply");
+
+    let pendingUploadFile = null;
+    let pendingPreview = null;
+
+    if (mapDialog && !("closedBy" in HTMLDialogElement.prototype)) {
+      const outside = (e) => {
+        const r = mapDialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      mapDialog.addEventListener("pointerdown", (e) => {
+        pressedOutside = outside(e);
+      });
+      mapDialog.addEventListener("pointerup", (e) => {
+        if (pressedOutside && outside(e)) mapDialog.close();
+      });
+    }
+
+    if (mapDialog) {
+      mapDialog.addEventListener("close", () => {
+        mapDialog.returnValue = "";
+        pendingUploadFile = null;
+        pendingPreview = null;
+        mapError.hidden = true;
+      });
+    }
 
     function applyDatasetBootstrap(bootData) {
       state.boot = bootData;
@@ -1391,23 +1606,127 @@
       openInspector("provenance", "PROVENANCE GATE", null);
     }
 
+    function syncBenignSelector() {
+      if (!pendingPreview) return;
+      const tgtCol = mapLabelSelect.value;
+      const vals = pendingPreview.target_candidates[tgtCol];
+      if (!vals || vals.length < 2) {
+        mapBenignWrap.hidden = true;
+        mapBenignSelect.innerHTML = "";
+        return;
+      }
+      const isAlreadyBinary = vals.length === 2 && vals.every((v) => v === "0" || v === "1" || v === "0.0" || v === "1.0");
+      if (isAlreadyBinary) {
+        mapBenignWrap.hidden = true;
+        mapBenignSelect.innerHTML = "";
+        return;
+      }
+      mapBenignWrap.hidden = false;
+      const preferred = vals.find((v) => /^(benign|normal|0|false|legitimate)$/i.test(v)) || vals[0];
+      mapBenignSelect.innerHTML = vals
+        .map((v) => `<option value="${esc(v)}" ${v === preferred ? "selected" : ""}>${esc(v)}</option>`)
+        .join("");
+    }
+
+    function openMappingDialog(file, preview) {
+      pendingUploadFile = file;
+      pendingPreview = preview;
+      mapMeta.textContent = `${preview.filename} · ${preview.rows.toLocaleString()} rows × ${preview.cols} columns`;
+      mapError.hidden = true;
+
+      const sug = preview.suggested_mapping || {};
+      const colOpts = preview.columns.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+      mapLabelSelect.innerHTML = `<option value="">— Select Target Column —</option>${colOpts}`;
+      if (sug.Label) mapLabelSelect.value = sug.Label;
+      syncBenignSelector();
+
+      const featureFields = preview.canonical_fields.filter((f) => f !== "Label");
+      mapFieldsHost.innerHTML = featureFields
+        .map((f) => {
+          const val = sug[f] || "";
+          const opts = preview.columns
+            .map((c) => `<option value="${esc(c)}" ${c === val ? "selected" : ""}>${esc(c)}</option>`)
+            .join("");
+          return `
+            <div class="field-group">
+              <label for="map-col-${esc(f)}">${esc(f)}</label>
+              <select id="map-col-${esc(f)}" data-canonical="${esc(f)}">
+                <option value="">— Not in CSV —</option>
+                ${opts}
+              </select>
+            </div>`;
+        })
+        .join("");
+
+      mapDialog.showModal();
+    }
+
+    mapLabelSelect.addEventListener("change", syncBenignSelector);
+
+    async function performDatasetUpload(file, mapping = null, benignValue = null) {
+      const fd = new FormData();
+      fd.append("file", file);
+      if (mapping) fd.append("mapping_json", JSON.stringify(mapping));
+      if (benignValue) fd.append("benign_value", benignValue);
+      const res = await fetch("/api/upload", { method: "POST", body: fd });
+      const payload = await res.json();
+      if (!res.ok) {
+        throw new Error(payload.detail || "Upload failed");
+      }
+      applyDatasetBootstrap(payload);
+    }
+
+    mapApplyBtn.addEventListener("click", async () => {
+      if (!pendingUploadFile) return;
+      if (!mapLabelSelect.value) {
+        mapError.textContent = "Please select a target column for Label.";
+        mapError.hidden = false;
+        mapLabelSelect.focus();
+        return;
+      }
+      const mapping = { Label: mapLabelSelect.value };
+      mapFieldsHost.querySelectorAll("select[data-canonical]").forEach((sel) => {
+        if (sel.value) mapping[sel.dataset.canonical] = sel.value;
+      });
+      const benignVal = !mapBenignWrap.hidden && mapBenignSelect.value ? mapBenignSelect.value : null;
+
+      mapApplyBtn.disabled = true;
+      mapApplyBtn.textContent = "Evaluating...";
+      mapError.hidden = true;
+      try {
+        await performDatasetUpload(pendingUploadFile, mapping, benignVal);
+        mapDialog.close("applied");
+      } catch (err) {
+        mapError.textContent = err.message || String(err);
+        mapError.hidden = false;
+      } finally {
+        mapApplyBtn.disabled = false;
+        mapApplyBtn.textContent = "Apply Mapping & Evaluate";
+      }
+    });
+
     uploadBtn.addEventListener("click", () => fileInput.click());
     fileInput.addEventListener("change", async () => {
       if (!fileInput.files.length) return;
-      const fd = new FormData();
-      fd.append("file", fileInput.files[0]);
+      const selectedFile = fileInput.files[0];
       uploadBtn.disabled = true;
-      uploadBtn.textContent = "Evaluating...";
+      uploadBtn.textContent = "Checking...";
       try {
-        const res = await fetch("/api/upload", { method: "POST", body: fd });
-        if (!res.ok) {
-          const err = await res.json();
-          alert(err.detail || "Upload failed");
-          return;
+        const fd = new FormData();
+        fd.append("file", selectedFile);
+        const prevRes = await fetch("/api/preview-columns", { method: "POST", body: fd });
+        const preview = await prevRes.json();
+        if (!prevRes.ok) {
+          throw new Error(preview.detail || "Failed to read CSV columns");
         }
-        applyDatasetBootstrap(await res.json());
+        if (preview.exact_schema_ready) {
+          uploadBtn.textContent = "Evaluating...";
+          await performDatasetUpload(selectedFile);
+        } else {
+          openMappingDialog(selectedFile, preview);
+        }
       } catch (err) {
-        alert(`Upload failed: ${err}`);
+        alert(`Upload failed: ${err.message || err}`);
       } finally {
         fileInput.value = "";
         uploadBtn.disabled = false;

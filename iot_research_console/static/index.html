@@ -141,6 +141,42 @@
     </div>
   </div>
 
+  <dialog id="csv-map-dialog" class="map-dialog" closedby="any" aria-labelledby="csv-map-title">
+    <form id="csv-map-form" method="dialog" class="map-dialog-body">
+      <div class="card-head">
+        <h1 id="csv-map-title" class="card-title" style="font-size:1.05rem;">Map Uploaded CSV Columns</h1>
+        <button type="submit" value="cancel" class="top-btn">Close</button>
+      </div>
+      <p id="csv-map-meta" class="view-sub"></p>
+
+      <fieldset class="map-fieldset">
+        <legend>Binary Target (Required)</legend>
+        <div class="form-grid">
+          <div class="field-group">
+            <label for="map-col-Label">Target Column (maps to <code>Label</code>)</label>
+            <select id="map-col-Label" name="Label" required autofocus></select>
+          </div>
+          <div class="field-group" id="map-benign-wrap" hidden>
+            <label for="map-benign-value">Class 0 (Benign) Value</label>
+            <select id="map-benign-value" name="benign_value"></select>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset class="map-fieldset">
+        <legend>Features &amp; Metadata (Map at least 2 features)</legend>
+        <div id="csv-map-fields" class="form-grid"></div>
+      </fieldset>
+
+      <p id="csv-map-error" class="view-sub" role="status" aria-live="polite" style="color:var(--red);" hidden></p>
+
+      <div class="btn-row">
+        <button type="submit" value="cancel" class="btn-secondary">Cancel</button>
+        <button type="button" id="csv-map-apply" class="btn-primary">Apply Mapping &amp; Evaluate</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="chart-tooltip" class="chart-tooltip" role="status" aria-live="polite" hidden></div>
 
   <script defer src="/static/app.js"></script>
