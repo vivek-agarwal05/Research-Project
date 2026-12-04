@@ -1,5 +1,35 @@
 (() => {
   const SVG_NS = "http://www.w3.org/2000/svg";
+  const SIDEBAR_STORAGE_KEYS = {
+    left: "iot-audit.sidebar.left-folded",
+    right: "iot-audit.sidebar.right-folded",
+  };
+  const mobileNavMedia = window.matchMedia("(width < 780px)");
+
+  const SIDEBAR_PANE_META = {
+    left: {
+      stateKey: "leftFolded",
+      gridClass: "is-left-folded",
+      asideId: "left-sidebar",
+      btnIds: ["toggle-left-btn", "left-fold-btn"],
+      expandedGlyph: "‹",
+      foldedGlyph: "›",
+      expandedLabel: "Collapse navigation sidebar",
+      foldedLabel: "Expand navigation sidebar",
+      shortcut: "[",
+    },
+    right: {
+      stateKey: "rightFolded",
+      gridClass: "is-right-folded",
+      asideId: "right-inspector",
+      btnIds: ["toggle-right-btn", "inspector-fold-btn"],
+      expandedGlyph: "›",
+      foldedGlyph: "‹",
+      expandedLabel: "Collapse inspector sidebar",
+      foldedLabel: "Expand inspector sidebar",
+      shortcut: "]",
+    },
+  };
 
   const state = {
     boot: null,
@@ -15,6 +45,8 @@
     ablationHistory: [],
     lastAblation: null,
     lastPrediction: null,
+    leftFolded: false,
+    rightFolded: false,
     inspector: { mode: "provenance", payload: null },
   };
 
@@ -23,11 +55,11 @@
     if (key === "ton_iot" && bootData.confusion_matrix && Array.isArray(bootData.results && bootData.results.stratified)) {
       const topRow = bootData.results.stratified.find((r) => r.Model === bootData.confusion_matrix.model) || bootData.results.stratified[0];
       if (topRow) {
-        openInspector("model", "BEST PRECISION MODEL", { row: topRow, cm: bootData.confusion_matrix, split: "stratified" });
+        openInspector("model", "BEST PRECISION MODEL", { row: topRow, cm: bootData.confusion_matrix, split: "stratified" }, { autoUnfold: false });
         return;
       }
     }
-    openInspector("provenance", "PROVENANCE GATE", null);
+    openInspector("provenance", "PROVENANCE GATE", null, { autoUnfold: false });
   }
 
   function applyDatasetBootstrap(bootData) {
@@ -195,10 +227,77 @@
     renderCurrentView();
   }
 
-  function openInspector(mode, kicker, payload) {
+  function readSidebarFoldPref(side) {
+    try {
+      return window.localStorage.getItem(SIDEBAR_STORAGE_KEYS[side]) === "true";
+    } catch {
+      return false;
+    }
+  }
+
+  function saveSidebarFoldPref(side, folded) {
+    try {
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEYS[side], String(folded));
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+
+  function syncSidebarInert() {
+    const leftAside = document.getElementById("left-sidebar");
+    const rightAside = document.getElementById("right-inspector");
+    if (leftAside) {
+      leftAside.inert = !mobileNavMedia.matches && state.leftFolded;
+    }
+    if (rightAside) {
+      rightAside.inert = state.rightFolded;
+    }
+  }
+
+  function setSidebarFolded(side, folded, { persist = true, focusOnCollapse = false } = {}) {
+    const cfg = SIDEBAR_PANE_META[side];
+    const grid = document.getElementById("workspace-grid");
+    if (!cfg || !grid) return;
+
+    state[cfg.stateKey] = Boolean(folded);
+    grid.classList.toggle(cfg.gridClass, state[cfg.stateKey]);
+    syncSidebarInert();
+
+    const isExpanded = !state[cfg.stateKey];
+    const glyph = isExpanded ? cfg.expandedGlyph : cfg.foldedGlyph;
+    const label = isExpanded ? cfg.expandedLabel : cfg.foldedLabel;
+
+    cfg.btnIds.forEach((id) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.setAttribute("aria-expanded", String(isExpanded));
+      btn.setAttribute("aria-label", label);
+      btn.setAttribute("title", `${label} (${cfg.shortcut})`);
+      const chevron = btn.querySelector(".pane-toggle-chevron");
+      if (chevron) {
+        chevron.textContent = glyph;
+      } else {
+        btn.textContent = glyph;
+      }
+    });
+
+    if (state[cfg.stateKey] && focusOnCollapse) {
+      const seamBtn = document.getElementById(cfg.btnIds[0]);
+      if (seamBtn) seamBtn.focus();
+    }
+
+    if (persist) {
+      saveSidebarFoldPref(side, state[cfg.stateKey]);
+    }
+  }
+
+  function openInspector(mode, kicker, payload, { autoUnfold = true } = {}) {
     state.inspector = { mode, payload };
     document.getElementById("inspector-kicker").textContent = kicker;
     renderInspector();
+    if (autoUnfold && state.rightFolded) {
+      setSidebarFolded("right", false);
+    }
   }
 
   function renderInspector() {
@@ -1803,6 +1902,25 @@
       document.getElementById("mobile-nav-btn").setAttribute("aria-expanded", String(open));
     });
 
+    setSidebarFolded("left", readSidebarFoldPref("left"), { persist: false });
+    setSidebarFolded("right", readSidebarFoldPref("right"), { persist: false });
+
+    Object.entries(SIDEBAR_PANE_META).forEach(([side, cfg]) => {
+      cfg.btnIds.forEach((btnId, idx) => {
+        const btn = document.getElementById(btnId);
+        if (!btn) return;
+        btn.addEventListener("click", () => {
+          setSidebarFolded(side, !state[cfg.stateKey], { focusOnCollapse: idx > 0 });
+        });
+      });
+    });
+
+    if (mobileNavMedia.addEventListener) {
+      mobileNavMedia.addEventListener("change", syncSidebarInert);
+    } else if (mobileNavMedia.addListener) {
+      mobileNavMedia.addListener(syncSidebarInert);
+    }
+
     document.getElementById("inspector-reset-btn").addEventListener("click", () => {
       openInspector("provenance", "PROVENANCE GATE", null);
     });
@@ -1816,12 +1934,23 @@
       themeBtn.textContent = next === "light" ? "☾ Dark" : "☀ Light";
     });
 
-    // '/' keyboard shortcut for global search
+    // '/' search shortcut and '[' / ']' sidebar collapse shortcuts
     const searchInput = document.getElementById("global-search");
     document.addEventListener("keydown", (e) => {
-      if (e.key === "/" && document.activeElement !== searchInput && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) {
+      const active = document.activeElement;
+      const tag = active ? active.tagName : "";
+      const isTyping = ["INPUT", "SELECT", "TEXTAREA"].includes(tag) || Boolean(active && active.isContentEditable);
+      if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === "/" && active !== searchInput) {
         e.preventDefault();
         searchInput.focus();
+      } else if (e.key === "[" && !mobileNavMedia.matches) {
+        e.preventDefault();
+        setSidebarFolded("left", !state.leftFolded);
+      } else if (e.key === "]") {
+        e.preventDefault();
+        setSidebarFolded("right", !state.rightFolded);
       }
     });
 

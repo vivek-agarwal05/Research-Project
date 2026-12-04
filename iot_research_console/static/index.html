@@ -68,12 +68,23 @@
     </header>
 
     <!-- 3-Pane Workspace Body -->
-    <div class="workspace-grid">
+    <div class="workspace-grid" id="workspace-grid">
       <!-- Left Sidebar -->
       <aside class="left-sidebar scroller" id="left-sidebar" aria-label="Primary sections">
         <nav class="nav-groups">
           <div class="nav-group">
-            <div class="nav-group-label">RESEARCH</div>
+            <div class="nav-group-header">
+              <div class="nav-group-label">RESEARCH</div>
+              <button
+                type="button"
+                class="inspector-reset-btn pane-header-fold-btn"
+                id="left-fold-btn"
+                aria-expanded="true"
+                aria-controls="left-sidebar"
+                aria-label="Collapse navigation sidebar"
+                title="Collapse navigation sidebar ([)"
+              >‹</button>
+            </div>
             <button type="button" class="nav-item" data-view="overview" aria-current="page">
               <span class="nav-dot"></span>
               <span class="nav-label">Overview</span>
@@ -130,18 +141,53 @@
         </div>
       </aside>
 
+      <button
+        type="button"
+        class="pane-toggle-btn pane-toggle-left"
+        id="toggle-left-btn"
+        aria-expanded="true"
+        aria-controls="left-sidebar"
+        aria-label="Collapse navigation sidebar"
+        title="Collapse navigation sidebar ([)"
+      >
+        <span class="pane-toggle-chevron" aria-hidden="true">‹</span>
+      </button>
+
       <!-- Center Main Content Pane -->
       <main class="center-pane scroller" id="center-pane" tabindex="-1">
         <div id="view-host"></div>
       </main>
 
+      <button
+        type="button"
+        class="pane-toggle-btn pane-toggle-right"
+        id="toggle-right-btn"
+        aria-expanded="true"
+        aria-controls="right-inspector"
+        aria-label="Collapse inspector sidebar"
+        title="Collapse inspector sidebar (])"
+      >
+        <span class="pane-toggle-chevron" aria-hidden="true">›</span>
+      </button>
+
       <!-- Right Contextual Inspector Pane -->
       <aside class="right-inspector scroller" id="right-inspector" aria-label="Contextual detail inspector">
         <div class="inspector-header">
           <span class="inspector-kicker" id="inspector-kicker">PROVENANCE GATE</span>
-          <button type="button" class="inspector-reset-btn" id="inspector-reset-btn" title="Return to Provenance Gate">
-            Default
-          </button>
+          <div class="inspector-header-actions">
+            <button type="button" class="inspector-reset-btn" id="inspector-reset-btn" title="Return to Provenance Gate">
+              Default
+            </button>
+            <button
+              type="button"
+              class="inspector-reset-btn"
+              id="inspector-fold-btn"
+              aria-expanded="true"
+              aria-controls="right-inspector"
+              aria-label="Collapse inspector sidebar"
+              title="Collapse inspector sidebar (])"
+            >›</button>
+          </div>
         </div>
         <div id="inspector-host"></div>
       </aside>
