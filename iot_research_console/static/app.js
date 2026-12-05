@@ -261,11 +261,19 @@
   function syncSidebarInert() {
     const leftAside = document.getElementById("left-sidebar");
     const rightAside = document.getElementById("right-inspector");
+    const leftReopen = document.getElementById("toggle-left-btn");
+    const rightReopen = document.getElementById("toggle-right-btn");
     if (leftAside) {
       leftAside.inert = !mobileNavMedia.matches && state.leftFolded;
     }
     if (rightAside) {
       rightAside.inert = state.rightFolded;
+    }
+    if (leftReopen) {
+      leftReopen.inert = !state.leftFolded;
+    }
+    if (rightReopen) {
+      rightReopen.inert = !state.rightFolded;
     }
   }
 
@@ -279,7 +287,6 @@
     syncSidebarInert();
 
     const isExpanded = !state[cfg.stateKey];
-    const glyph = isExpanded ? cfg.expandedGlyph : cfg.foldedGlyph;
     const label = isExpanded ? cfg.expandedLabel : cfg.foldedLabel;
 
     cfg.btnIds.forEach((id) => {
@@ -288,17 +295,12 @@
       btn.setAttribute("aria-expanded", String(isExpanded));
       btn.setAttribute("aria-label", label);
       btn.setAttribute("title", `${label} (${cfg.shortcut})`);
-      const chevron = btn.querySelector(".pane-toggle-chevron");
-      if (chevron) {
-        chevron.textContent = glyph;
-      } else {
-        btn.textContent = glyph;
-      }
     });
 
-    if (state[cfg.stateKey] && focusOnCollapse) {
-      const seamBtn = document.getElementById(cfg.btnIds[0]);
-      if (seamBtn) seamBtn.focus();
+    if (focusOnCollapse) {
+      const targetId = state[cfg.stateKey] ? cfg.btnIds[0] : cfg.btnIds[1];
+      const targetBtn = document.getElementById(targetId);
+      if (targetBtn) targetBtn.focus();
     }
 
     if (persist) {
@@ -983,28 +985,28 @@
     const svg1 = svgEl("svg", { viewBox: "0 0 460 190" });
     const tot = Math.max(1, eda.filtered_rows);
     [
-      { label: "Label 0", val: eda.label_balance.label0, color: "#34d399", y: 20 },
-      { label: "Label 1", val: eda.label_balance.label1, color: "#eab308", y: 54 },
+      { label: "Label 0", val: eda.label_balance.label0, color: "var(--green)", y: 20 },
+      { label: "Label 1", val: eda.label_balance.label1, color: "var(--amber)", y: 54 },
     ].forEach((b) => {
       const w = (b.val / tot) * 260;
-      svg1.appendChild(svgEl("text", { x: 8, y: b.y + 15, fill: "#94a3b8", "font-size": 11.5 }, b.label));
+      svg1.appendChild(svgEl("text", { x: 8, y: b.y + 15, fill: "var(--ink-muted)", "font-size": 11.5 }, b.label));
       const rect = svgEl("rect", { x: 76, y: b.y, width: Math.max(2, w), height: 20, rx: 4, fill: b.color });
       attachTooltip(rect, `${b.label}: ${b.val.toLocaleString()} (${((b.val / tot) * 100).toFixed(2)}%)`);
       svg1.appendChild(rect);
-      svg1.appendChild(svgEl("text", { x: 76 + w + 8, y: b.y + 14, fill: "#edf2f7", "font-size": 11, "font-family": "monospace" }, `${b.val.toLocaleString()}`));
+      svg1.appendChild(svgEl("text", { x: 76 + w + 8, y: b.y + 14, fill: "var(--ink)", "font-size": 11, "font-family": "monospace" }, `${b.val.toLocaleString()}`));
     });
     eda.protocols.forEach((p, idx) => {
       const y = 110 + idx * 32;
       const w0 = (p.label0 / tot) * 260;
       const w1 = (p.label1 / tot) * 260;
-      svg1.appendChild(svgEl("text", { x: 8, y: y + 15, fill: "#94a3b8", "font-size": 11.5, "font-weight": 700 }, p.protocol));
-      const r0 = svgEl("rect", { x: 76, y, width: Math.max(1, w0), height: 18, rx: 3, fill: "#34d399" });
+      svg1.appendChild(svgEl("text", { x: 8, y: y + 15, fill: "var(--ink-muted)", "font-size": 11.5, "font-weight": 700 }, p.protocol));
+      const r0 = svgEl("rect", { x: 76, y, width: Math.max(1, w0), height: 18, rx: 3, fill: "var(--green)" });
       attachTooltip(r0, `${p.protocol} Label 0: ${p.label0.toLocaleString()}`);
-      const r1 = svgEl("rect", { x: 76 + w0 + 2, y, width: Math.max(1, w1), height: 18, rx: 3, fill: "#eab308" });
+      const r1 = svgEl("rect", { x: 76 + w0 + 2, y, width: Math.max(1, w1), height: 18, rx: 3, fill: "var(--amber)" });
       attachTooltip(r1, `${p.protocol} Label 1: ${p.label1.toLocaleString()}`);
       svg1.appendChild(r0);
       svg1.appendChild(r1);
-      svg1.appendChild(svgEl("text", { x: 76 + w0 + w1 + 10, y: y + 14, fill: "#edf2f7", "font-size": 11, "font-family": "monospace" }, `${p.total.toLocaleString()}`));
+      svg1.appendChild(svgEl("text", { x: 76 + w0 + w1 + 10, y: y + 14, fill: "var(--ink)", "font-size": 11, "font-family": "monospace" }, `${p.total.toLocaleString()}`));
     });
     balHost.appendChild(svg1);
 
@@ -1017,14 +1019,14 @@
         const y = 10 + i * 25;
         const w0 = (d.label0 / maxDev) * 220;
         const w1 = (d.label1 / maxDev) * 220;
-        svg2.appendChild(svgEl("text", { x: 4, y: y + 13, fill: "#94a3b8", "font-size": 10.5 }, d.device));
-        const r0 = svgEl("rect", { x: 145, y, width: Math.max(1, w0), height: 16, rx: 3, fill: "#34d399" });
+        svg2.appendChild(svgEl("text", { x: 4, y: y + 13, fill: "var(--ink-muted)", "font-size": 10.5 }, d.device));
+        const r0 = svgEl("rect", { x: 145, y, width: Math.max(1, w0), height: 16, rx: 3, fill: "var(--green)" });
         attachTooltip(r0, `${d.device} Label 0: ${d.label0}`);
-        const r1 = svgEl("rect", { x: 145 + w0 + 1, y, width: Math.max(1, w1), height: 16, rx: 3, fill: "#eab308" });
+        const r1 = svgEl("rect", { x: 145 + w0 + 1, y, width: Math.max(1, w1), height: 16, rx: 3, fill: "var(--amber)" });
         attachTooltip(r1, `${d.device} Label 1: ${d.label1}`);
         svg2.appendChild(r0);
         svg2.appendChild(r1);
-        svg2.appendChild(svgEl("text", { x: 145 + w0 + w1 + 8, y: y + 12, fill: "#edf2f7", "font-size": 10, "font-family": "monospace" }, `${d.label0}/${d.label1}`));
+        svg2.appendChild(svgEl("text", { x: 145 + w0 + w1 + 8, y: y + 12, fill: "var(--ink)", "font-size": 10, "font-family": "monospace" }, `${d.label0}/${d.label1}`));
       });
       devHost.appendChild(svg2);
     } else if (eda.attack_types && eda.attack_types.length) {
@@ -1033,12 +1035,12 @@
       eda.attack_types.slice(0, 10).forEach((a, i) => {
         const y = 10 + i * 25;
         const w = (a.count / maxAtt) * 225;
-        const fill = a.attack_type === "normal" ? "#34d399" : "#eab308";
-        svg2.appendChild(svgEl("text", { x: 4, y: y + 13, fill: "#94a3b8", "font-size": 10.5 }, a.attack_type));
+        const fill = a.attack_type === "normal" ? "var(--green)" : "var(--amber)";
+        svg2.appendChild(svgEl("text", { x: 4, y: y + 13, fill: "var(--ink-muted)", "font-size": 10.5 }, a.attack_type));
         const r = svgEl("rect", { x: 130, y, width: Math.max(2, w), height: 16, rx: 3, fill });
         attachTooltip(r, `${a.attack_type}: ${a.count.toLocaleString()} flows (excluded from model features)`);
         svg2.appendChild(r);
-        svg2.appendChild(svgEl("text", { x: 130 + w + 8, y: y + 12, fill: "#edf2f7", "font-size": 10, "font-family": "monospace" }, a.count.toLocaleString()));
+        svg2.appendChild(svgEl("text", { x: 130 + w + 8, y: y + 12, fill: "var(--ink)", "font-size": 10, "font-family": "monospace" }, a.count.toLocaleString()));
       });
       devHost.appendChild(svg2);
     } else {
@@ -1220,13 +1222,13 @@
             y1: y,
             x2: width - margin.right,
             y2: y,
-            stroke: isChance ? "#eab308" : "#23292e",
+            stroke: isChance ? "var(--amber)" : "var(--border)",
             "stroke-dasharray": isChance ? "5 4" : "none",
             "stroke-width": isChance ? 1.5 : 1,
           })
         );
         svg.appendChild(
-          svgEl("text", { x: margin.left - 8, y: y + 4, "text-anchor": "end", fill: isChance ? "#eab308" : "#8a949e", "font-size": 10.5, "font-family": "monospace" }, tick.toFixed(tick % 0.25 === 0 && tick !== 0.5 && tick !== 0 ? 2 : 1))
+          svgEl("text", { x: margin.left - 8, y: y + 4, "text-anchor": "end", fill: isChance ? "var(--amber)" : "var(--ink-muted)", "font-size": 10.5, "font-family": "monospace" }, tick.toFixed(tick % 0.25 === 0 && tick !== 0.5 && tick !== 0 ? 2 : 1))
         );
       });
 
@@ -1243,7 +1245,7 @@
           width: barW,
           height: Math.max(2, yToPx(0) - top),
           rx: 4,
-          fill: val >= 0.8 ? "#34d399" : val >= 0.5 ? "#d4f038" : "#60a5fa",
+          fill: val >= 0.8 ? "var(--green)" : val >= 0.5 ? "var(--lime)" : "var(--blue)",
         });
         attachTooltip(rect, hasStd ? `${r.Model} · ${m}: ${val.toFixed(4)} ± ${std.toFixed(4)}` : `${r.Model} · ${m}: ${val.toFixed(4)}`);
         svg.appendChild(rect);
@@ -1251,11 +1253,11 @@
         if (hasStd && std > 0) {
           const yt = yToPx(Math.min(yMax, val + std));
           const yb = yToPx(Math.max(0, val - std));
-          svg.appendChild(svgEl("line", { x1: cx, y1: yt, x2: cx, y2: yb, stroke: "#edf2f7", "stroke-width": 1.5 }));
+          svg.appendChild(svgEl("line", { x1: cx, y1: yt, x2: cx, y2: yb, stroke: "var(--ink)", "stroke-width": 1.5 }));
         }
 
-        svg.appendChild(svgEl("text", { x: cx, y: top - 6, "text-anchor": "middle", fill: "#edf2f7", "font-size": 10, "font-family": "monospace" }, val.toFixed(4)));
-        svg.appendChild(svgEl("text", { x: cx, y: height - 14, "text-anchor": "middle", fill: "#8a949e", "font-size": 10.5 }, shortNames[r.Model] || r.Model));
+        svg.appendChild(svgEl("text", { x: cx, y: top - 6, "text-anchor": "middle", fill: "var(--ink)", "font-size": 10, "font-family": "monospace" }, val.toFixed(4)));
+        svg.appendChild(svgEl("text", { x: cx, y: height - 14, "text-anchor": "middle", fill: "var(--ink-muted)", "font-size": 10.5 }, shortNames[r.Model] || r.Model));
       });
       svgHost.appendChild(svg);
     }
@@ -1755,13 +1757,13 @@
             y1: y,
             x2: width - margin.right,
             y2: y,
-            stroke: isBase ? "#34d399" : tick === 0.5 ? "#eab308" : "#23292e",
+            stroke: isBase ? "var(--green)" : tick === 0.5 ? "var(--amber)" : "var(--border)",
             "stroke-dasharray": isBase || tick === 0.5 ? "5 4" : "none",
             "stroke-width": isBase ? 1.5 : 1,
           })
         );
         if (!isBase) {
-          svg.appendChild(svgEl("text", { x: margin.left - 8, y: y + 4, "text-anchor": "end", fill: "#8a949e", "font-size": 10, "font-family": "monospace" }, tick.toFixed(1)));
+          svg.appendChild(svgEl("text", { x: margin.left - 8, y: y + 4, "text-anchor": "end", fill: "var(--ink-muted)", "font-size": 10, "font-family": "monospace" }, tick.toFixed(1)));
         }
       });
 
@@ -1776,12 +1778,12 @@
           width: barW,
           height: Math.max(2, yToPx(0) - top),
           rx: 4,
-          fill: h.roc_auc > baseBestAuc + 0.002 ? "#34d399" : "#60a5fa",
+          fill: h.roc_auc > baseBestAuc + 0.002 ? "var(--green)" : "var(--blue)",
         });
         attachTooltip(rect, `Run #${h.run}: ${h.feature_subset} | ${h.port_encoding} | ${h.flags_strategy} | ${h.split_strategy} -> ${h.roc_auc.toFixed(4)} (${h.top_model})`);
         svg.appendChild(rect);
-        svg.appendChild(svgEl("text", { x: cx, y: top - 5, "text-anchor": "middle", fill: "#edf2f7", "font-size": 9.5, "font-family": "monospace" }, h.roc_auc.toFixed(4)));
-        svg.appendChild(svgEl("text", { x: cx, y: height - 10, "text-anchor": "middle", fill: "#8a949e", "font-size": 10, "font-family": "monospace" }, `#${h.run}`));
+        svg.appendChild(svgEl("text", { x: cx, y: top - 5, "text-anchor": "middle", fill: "var(--ink)", "font-size": 9.5, "font-family": "monospace" }, h.roc_auc.toFixed(4)));
+        svg.appendChild(svgEl("text", { x: cx, y: height - 10, "text-anchor": "middle", fill: "var(--ink-muted)", "font-size": 10, "font-family": "monospace" }, `#${h.run}`));
       });
       histHost.appendChild(svg);
 
@@ -1958,11 +1960,11 @@
     setSidebarFolded("right", readSidebarFoldPref("right"), { persist: false });
 
     Object.entries(SIDEBAR_PANE_META).forEach(([side, cfg]) => {
-      cfg.btnIds.forEach((btnId, idx) => {
+      cfg.btnIds.forEach((btnId) => {
         const btn = document.getElementById(btnId);
         if (!btn) return;
         btn.addEventListener("click", () => {
-          setSidebarFolded(side, !state[cfg.stateKey], { focusOnCollapse: idx > 0 });
+          setSidebarFolded(side, !state[cfg.stateKey], { focusOnCollapse: true });
         });
       });
     });

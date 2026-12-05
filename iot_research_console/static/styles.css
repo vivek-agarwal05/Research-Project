@@ -1,29 +1,29 @@
 :root {
   color-scheme: dark;
-  --bg: #0b0d0e;
-  --bg-elevated: #121517;
-  --bg-card: #15191c;
-  --bg-hover: #1b2024;
-  --border: #23292e;
-  --border-strong: #313940;
-  --ink: #edf2f7;
-  --ink-muted: #8a949e;
-  --ink-dim: #5e6770;
-  --lime: #d4f038;
-  --lime-ink: #0b0d0e;
-  --lime-soft: rgb(212 240 56 / 0.12);
-  --green: #34d399;
-  --green-soft: rgb(52 211 153 / 0.13);
-  --amber: #eab308;
-  --amber-soft: rgb(234 179 8 / 0.14);
-  --red: #f87171;
-  --red-soft: rgb(248 113 113 / 0.14);
+  --bg: #0b0b0b;
+  --bg-elevated: #121212;
+  --bg-card: #161616;
+  --bg-hover: #1e1e1d;
+  --border: #232321;
+  --border-strong: #32322f;
+  --ink: #f0f0ed;
+  --ink-muted: #8b8d87;
+  --ink-dim: #5d5f59;
+  --lime: #d8f242;
+  --lime-ink: #0b0b0b;
+  --lime-soft: rgb(216 242 66 / 0.12);
+  --green: #4ade80;
+  --green-soft: rgb(74 222 128 / 0.13);
+  --amber: #dfc43e;
+  --amber-soft: rgb(223 196 62 / 0.14);
+  --red: #e05d56;
+  --red-soft: rgb(224 93 86 / 0.14);
   --blue: #60a5fa;
   --blue-soft: rgb(96 165 250 / 0.14);
   --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --scrollbar-track: #101315;
-  --scrollbar-thumb: #2c333a;
+  --scrollbar-track: #0b0b0b;
+  --scrollbar-thumb: #2a2a28;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
@@ -129,7 +129,7 @@ kbd,
   justify-content: space-between;
   gap: 0.75rem;
   padding-inline: 1rem;
-  background: var(--bg-elevated);
+  background: var(--bg);
   border-block-end: 1px solid var(--border);
   min-inline-size: 0;
 }
@@ -204,7 +204,7 @@ kbd,
   padding: 0.3rem 0.65rem;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--bg);
+  background: var(--bg-card);
 }
 
 .search-shell input {
@@ -251,24 +251,26 @@ kbd,
 @property --left-w {
   syntax: "<length>";
   inherits: true;
-  initial-value: 224px;
+  initial-value: 232px;
 }
 
 @property --right-w {
   syntax: "<length>";
   inherits: true;
-  initial-value: 336px;
+  initial-value: 344px;
 }
 
 /* 3-Pane Workspace Grid */
 .workspace-grid {
   position: relative;
   display: grid;
-  --left-w: 224px;
-  --right-w: 336px;
+  --left-w: 232px;
+  --right-w: 344px;
+  padding: 0.75rem;
   grid-template-columns: var(--left-w) minmax(0, 1fr) var(--right-w);
   min-block-size: 0;
   min-inline-size: 0;
+  background: var(--bg);
   transition:
     --left-w 220ms cubic-bezier(0.22, 1, 0.36, 1),
     --right-w 220ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -282,97 +284,126 @@ kbd,
   --right-w: 0px;
 }
 
-/* Seam Collapse / Expand Handles */
-.pane-toggle-btn {
-  position: absolute;
-  inset-block-start: 50%;
-  z-index: 25;
-  inline-size: 24px;
-  block-size: 48px;
+/* Split-Panel Sidebar Fold / Unfold Icon Buttons */
+.sidebar-icon-btn {
+  inline-size: 26px;
+  block-size: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-card);
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--ink-muted);
-  font-family: var(--font-sans);
-  font-size: 0.95rem;
-  font-weight: 600;
-  line-height: 1;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.32);
-  opacity: 0.68;
-  transform: translateY(-50%);
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.sidebar-icon-btn:hover,
+.sidebar-icon-btn:focus-visible {
+  color: var(--ink);
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.pane-reopen-btn {
+  position: absolute;
+  inset-block-start: 0.9rem;
+  z-index: 25;
+  inline-size: 30px;
+  block-size: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--ink-muted);
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: scale(0.92);
   transition:
-    opacity 150ms ease,
+    opacity 160ms ease,
+    transform 160ms ease,
     color 150ms ease,
     border-color 150ms ease,
     background-color 150ms ease,
-    inset-inline-start 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    inset-inline-end 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    visibility 0s linear 160ms;
 }
 
-.pane-toggle-btn:hover,
-.pane-toggle-btn:focus-visible {
+.pane-reopen-left {
+  inset-inline-start: 0.9rem;
+}
+
+.pane-reopen-right {
+  inset-inline-end: 0.9rem;
+}
+
+.workspace-grid.is-left-folded .pane-reopen-left,
+.workspace-grid.is-right-folded .pane-reopen-right {
   opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: scale(1);
+  transition:
+    opacity 160ms ease 80ms,
+    transform 160ms ease 80ms,
+    color 150ms ease,
+    border-color 150ms ease,
+    background-color 150ms ease,
+    visibility 0s linear 0s;
+}
+
+.pane-reopen-btn:hover,
+.pane-reopen-btn:focus-visible {
   color: var(--ink);
   border-color: var(--lime);
-  background: var(--bg-hover);
+  background: var(--bg-card);
 }
 
-.pane-toggle-left {
-  inset-inline-start: calc(var(--left-w) - 12px);
-}
-
-.workspace-grid.is-left-folded .pane-toggle-left {
-  inset-inline-start: 6px;
-  opacity: 0.94;
-}
-
-.pane-toggle-right {
-  inset-inline-end: calc(var(--right-w) - 12px);
-}
-
-.workspace-grid.is-right-folded .pane-toggle-right {
-  inset-inline-end: 6px;
-  opacity: 0.94;
-}
-
-/* Left Sidebar */
+/* Left Sidebar (Floating Curved Rectangle Card) */
 .left-sidebar {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 1.25rem;
+  gap: 1rem;
   min-inline-size: 0;
-  padding: 1rem 0.75rem;
+  margin-inline-end: 0.75rem;
+  padding: 0.9rem 0.7rem 0.75rem;
   background: var(--bg-elevated);
-  border-inline-end: 1px solid var(--border);
+  border: 1px solid var(--border);
+  border-radius: 12px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   transition:
+    margin 220ms cubic-bezier(0.22, 1, 0.36, 1),
     padding 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 160ms ease,
     opacity 160ms ease,
     visibility 0s linear 0s;
 }
 
 .left-sidebar > .nav-groups,
 .left-sidebar > .sidebar-health {
-  min-inline-size: 180px;
+  min-inline-size: 184px;
 }
 
 .workspace-grid.is-left-folded .left-sidebar {
-  padding-inline: 0;
-  border-inline-end-width: 0;
+  margin-inline-end: 0;
+  padding: 0;
+  border-width: 0;
   overflow: hidden;
   opacity: 0;
   visibility: hidden;
   transition:
+    margin 220ms cubic-bezier(0.22, 1, 0.36, 1),
     padding 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 150ms ease,
+    opacity 140ms ease,
     visibility 0s linear 220ms;
 }
 
@@ -471,8 +502,15 @@ kbd,
 }
 
 .sidebar-health {
-  padding-block-start: 0.9rem;
-  border-block-start: 1px solid var(--border);
+  padding: 0.75rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.sidebar-health .nav-group-label {
+  padding-inline: 0.25rem;
+  margin-block-end: 0.55rem;
 }
 
 .health-bars {
@@ -507,7 +545,7 @@ kbd,
 
 /* Center Pane */
 .center-pane {
-  padding: 1.2rem 1.35rem 2rem;
+  padding: 0.45rem 0.75rem 1.75rem;
   overflow-y: auto;
   min-inline-size: 0;
   overscroll-behavior: contain;
@@ -515,11 +553,11 @@ kbd,
 }
 
 .workspace-grid.is-left-folded .center-pane {
-  padding-inline-start: 2.15rem;
+  padding-inline-start: 2.85rem;
 }
 
 .workspace-grid.is-right-folded .center-pane {
-  padding-inline-end: 2.15rem;
+  padding-inline-end: 2.85rem;
 }
 
 .view-header {
@@ -882,16 +920,19 @@ kbd,
   border-block-end: 0;
 }
 
-/* Right Inspector Pane */
+/* Right Inspector Pane (Floating Curved Rectangle Card) */
 .right-inspector {
   min-inline-size: 0;
-  padding: 1rem;
+  margin-inline-start: 0.75rem;
+  padding: 0.95rem;
   background: var(--bg-elevated);
-  border-inline-start: 1px solid var(--border);
+  border: 1px solid var(--border);
+  border-radius: 12px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   transition:
+    margin 220ms cubic-bezier(0.22, 1, 0.36, 1),
     padding 220ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 160ms ease,
     visibility 0s linear 0s;
@@ -900,19 +941,21 @@ kbd,
 @media (width >= 1100px) {
   .right-inspector > .inspector-header,
   .right-inspector > #inspector-host {
-    min-inline-size: 296px;
+    min-inline-size: 292px;
   }
 }
 
 .workspace-grid.is-right-folded .right-inspector {
-  padding-inline: 0;
-  border-inline-start-width: 0;
+  margin-inline-start: 0;
+  padding: 0;
+  border-width: 0;
   overflow: hidden;
   opacity: 0;
   visibility: hidden;
   transition:
+    margin 220ms cubic-bezier(0.22, 1, 0.36, 1),
     padding 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 150ms ease,
+    opacity 140ms ease,
     visibility 0s linear 220ms;
 }
 
@@ -922,6 +965,22 @@ kbd,
   justify-content: space-between;
   gap: 0.5rem;
   margin-block-end: 0.8rem;
+}
+
+.inspector-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-inline-size: 0;
+}
+
+.inspector-kicker-dot {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: var(--lime);
+  box-shadow: 0 0 8px var(--lime);
+  flex-shrink: 0;
 }
 
 .inspector-header-actions {
@@ -1215,7 +1274,7 @@ dialog::backdrop {
 /* Responsive Breakpoints */
 @media (width < 1100px) {
   .workspace-grid {
-    --left-w: 210px;
+    --left-w: 218px;
     grid-template-columns: var(--left-w) minmax(0, 1fr);
   }
   .workspace-grid.is-left-folded {
@@ -1223,25 +1282,19 @@ dialog::backdrop {
   }
   .right-inspector {
     grid-column: 1 / -1;
-    border-inline-start: 0;
-    border-block-start: 1px solid var(--border);
+    margin-inline-start: 0;
+    margin-block-start: 0.75rem;
   }
   .workspace-grid.is-right-folded .right-inspector {
     display: none;
   }
   .workspace-grid.is-right-folded .center-pane {
-    padding-inline-end: 1.35rem;
+    padding-inline-end: 0.75rem;
   }
-  .pane-toggle-right {
+  .pane-reopen-right {
     inset-block-start: auto;
-    inset-block-end: 0.75rem;
-    inset-inline-end: 0.75rem;
-    inline-size: 40px;
-    block-size: 26px;
-    transform: none;
-  }
-  .workspace-grid.is-right-folded .pane-toggle-right {
-    inset-inline-end: 0.75rem;
+    inset-block-end: 0.9rem;
+    inset-inline-end: 0.9rem;
   }
 }
 
@@ -1253,7 +1306,7 @@ dialog::backdrop {
   .mobile-nav-btn {
     display: inline-flex;
   }
-  .pane-toggle-left,
+  .pane-reopen-left,
   .pane-header-fold-btn {
     display: none;
   }
@@ -1261,14 +1314,15 @@ dialog::backdrop {
     grid-template-columns: minmax(0, 1fr);
   }
   .workspace-grid.is-left-folded .center-pane {
-    padding-inline-start: 1.35rem;
+    padding-inline-start: 0.75rem;
   }
   .left-sidebar,
   .workspace-grid.is-left-folded .left-sidebar {
     display: none;
-    padding: 1rem 0.75rem;
-    border-inline-end: 0;
-    border-block-end: 1px solid var(--border);
+    margin-inline-end: 0;
+    margin-block-end: 0.75rem;
+    padding: 0.9rem 0.7rem;
+    border-width: 1px;
     overflow-y: auto;
     opacity: 1;
     visibility: visible;
@@ -1288,7 +1342,7 @@ dialog::backdrop {
   .left-sidebar,
   .right-inspector,
   .center-pane,
-  .pane-toggle-btn {
+  .pane-reopen-btn {
     transition: none;
   }
 }
