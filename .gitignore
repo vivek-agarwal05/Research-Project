@@ -29,6 +29,7 @@ IEEE_Conference_Template (1)/IEEE_IoT_traffic_full_paper.pdf
 # Local generated outputs
 my_*.csv
 reproduced_*.csv
+test_datasets/
 
 # Local editor
 .vscode/*

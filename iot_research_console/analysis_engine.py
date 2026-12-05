@@ -72,17 +72,29 @@ TEST_SIZE = 0.2
 COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "Label": ("label", "attack", "isattack", "attackcat", "attacklabel", "trafficlabel", "target", "class", "malicious", "anomaly", "intrusion", "y"),
     "Device_Type": ("devicetype", "device", "devicename", "category", "sensor", "iotdevice"),
-    "Protocol": ("protocol", "proto", "l4proto"),
+    "Protocol": ("protocol", "proto", "l4proto", "protocoltype"),
     "Flags": ("flags", "tcpflags", "flag", "tcpflag", "connstate"),
     "Activity": ("activity", "state", "action", "flowstate", "trafficstate", "service"),
     "Src_Port": ("srcport", "sport", "sourceport"),
     "Dst_Port": ("dstport", "dport", "destport", "destinationport"),
-    "Packet_Size": ("packetsize", "pktsize", "packetlength", "pktlen", "totlenfwdpkts", "bytes", "length", "size", "srcipbytes"),
-    "Payload": ("payload", "payloadbytes", "payloadsize", "databytes", "srcbytes"),
+    "Packet_Size": ("packetsize", "pktsize", "packetlength", "pktlen", "totlenfwdpkts", "bytes", "length", "size", "srcipbytes", "totsize"),
+    "Payload": ("payload", "payloadbytes", "payloadsize", "databytes", "srcbytes", "totsum"),
     "Timestamp": ("timestamp", "ts", "time", "datetime", "stime", "date"),
     "Src_IP": ("srcip", "sourceip", "saddr", "srcaddr", "ipsrc"),
     "Dst_IP": ("dstip", "destip", "destinationip", "daddr", "dstaddr", "ipdst"),
 }
+
+
+def _coerce_numeric_series(series: pd.Series) -> pd.Series:
+    """Convert numeric series to float, parsing 0x... hexadecimal port/ICMP codes cleanly."""
+    num = pd.to_numeric(series, errors="coerce")
+    if num.isna().any() and series.dtype == object:
+        raw_str = series.astype(str).str.strip()
+        hex_mask = raw_str.str.match(r"^0[xX][0-9a-fA-F]+$", na=False)
+        if hex_mask.any():
+            num = num.copy()
+            num.loc[hex_mask] = raw_str.loc[hex_mask].map(lambda v: float(int(v, 16)))
+    return num
 
 
 def _norm_col(name: str) -> str:
@@ -162,6 +174,10 @@ def apply_column_mapping(
             f"Target column has non-binary values ({uniq}). Select which value represents Benign / Class 0."
         )
 
+    for num_col in NUM_COLS:
+        if num_col in mapped_df.columns:
+            mapped_df[num_col] = _coerce_numeric_series(mapped_df[num_col])
+
     # Preserve unmapped numeric flow telemetry columns (e.g. UNSW TON_IoT / Zeek) when present
     extended_aliases = {
         "Duration": ("duration", "flowduration", "dur"),
@@ -185,7 +201,7 @@ def apply_column_mapping(
                 mapped_df[ext_col] = (
                     df[cand].astype(str)
                     if ext_col == "Attack_Type"
-                    else pd.to_numeric(df[cand], errors="coerce")
+                    else _coerce_numeric_series(df[cand])
                 )
                 used_srcs.add(cand)
                 break
