@@ -52,6 +52,15 @@ app = FastAPI(
 )
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+
+@app.middleware("http")
+async def _disable_ui_cache(request: Any, call_next: Any) -> Response:
+    response: Response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, must-revalidate"
+    return response
+
 _DEFAULT_DF, _DEFAULT_RESULTS = load_default_datasets()
 _CACHE_TON: dict[str, Any] = {}
 _CACHE_DEFAULT_PREC: dict[str, list[dict[str, Any]]] | None = None

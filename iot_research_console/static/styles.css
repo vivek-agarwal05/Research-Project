@@ -365,8 +365,15 @@ kbd,
   background: var(--bg-card);
 }
 
+/* Guard against any stale cached legacy toggle buttons */
+.pane-toggle-btn {
+  display: none;
+}
+
 /* Left Sidebar (Floating Curved Rectangle Card) */
 .left-sidebar {
+  grid-column: 1;
+  grid-row: 1;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -545,6 +552,8 @@ kbd,
 
 /* Center Pane */
 .center-pane {
+  grid-column: 2;
+  grid-row: 1;
   padding: 0.45rem 0.75rem 1.75rem;
   overflow-y: auto;
   min-inline-size: 0;
@@ -922,6 +931,8 @@ kbd,
 
 /* Right Inspector Pane (Floating Curved Rectangle Card) */
 .right-inspector {
+  grid-column: 3;
+  grid-row: 1;
   min-inline-size: 0;
   margin-inline-start: 0.75rem;
   padding: 0.95rem;
@@ -1282,6 +1293,7 @@ dialog::backdrop {
   }
   .right-inspector {
     grid-column: 1 / -1;
+    grid-row: 2;
     margin-inline-start: 0;
     margin-block-start: 0.75rem;
   }
@@ -1313,11 +1325,21 @@ dialog::backdrop {
   .workspace-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+  .center-pane {
+    grid-column: 1;
+    grid-row: auto;
+  }
+  .right-inspector {
+    grid-column: 1;
+    grid-row: auto;
+  }
   .workspace-grid.is-left-folded .center-pane {
     padding-inline-start: 0.75rem;
   }
   .left-sidebar,
   .workspace-grid.is-left-folded .left-sidebar {
+    grid-column: 1;
+    grid-row: auto;
     display: none;
     margin-inline-end: 0;
     margin-block-end: 0.75rem;
