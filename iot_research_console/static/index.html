@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>IoT Traffic Research Console · Baseline ML Audit &amp; Presentation</title>
+  <title>IoT Traffic Research Console · UNSW TON_IoT &amp; Baseline Audit</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
@@ -58,7 +58,7 @@
         <button type="button" class="top-btn" id="upload-csv-btn" title="Upload a new .csv or .csv.gz dataset">
           Upload CSV
         </button>
-        <button type="button" class="top-btn" id="reset-csv-btn" hidden title="Restore default iot_traffic_data.csv">
+        <button type="button" class="top-btn" id="reset-csv-btn" hidden title="Restore default UNSW TON_IoT benchmark">
           Reset Default
         </button>
         <button type="button" class="top-btn" id="theme-toggle-btn" aria-pressed="false" title="Toggle Dark / Light presentation mode">
@@ -108,7 +108,7 @@
             <button type="button" class="nav-item" data-view="results">
               <span class="nav-dot"></span>
               <span class="nav-label">Results &amp; Splits</span>
-              <span class="nav-badge">3</span>
+              <span class="nav-badge" id="results-count-badge">2</span>
             </button>
             <button type="button" class="nav-item" data-view="audit">
               <span class="nav-dot"></span>
@@ -126,7 +126,7 @@
             <button type="button" class="nav-item" data-view="findings">
               <span class="nav-dot"></span>
               <span class="nav-label">Findings &amp; Limits</span>
-              <span class="nav-badge nav-badge-warn">7</span>
+              <span class="nav-badge nav-badge-warn" id="findings-count-badge">7</span>
             </button>
             <button type="button" class="nav-item" data-view="references">
               <span class="nav-dot"></span>

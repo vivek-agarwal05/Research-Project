@@ -22,7 +22,9 @@ PAPER_META = {
         "smart-home",
         "traffic classification",
         "machine learning",
-        "exploratory analysis",
+        "dataset auditing",
+        "precision optimization",
+        "TON_IoT",
         "cybersecurity",
     ],
     "abstract": (
@@ -258,8 +260,17 @@ FINDINGS_AND_LIMITATIONS = {
             "title": "Classification vs. Security Detection Distinction",
             "severity": "Required",
             "summary": (
-                "Because Label=1 provenance is unverified, FP/FN represent errors against the raw "
-                "CSV target rather than false alarms or missed cyberattacks."
+                "Because Kaggle Label=1 provenance is unverified, FP/FN on that CSV reflect raw "
+                "encoded labels rather than confirmed cyberattacks."
+            ),
+        },
+        {
+            "id": "F-05",
+            "title": "Verified UNSW TON_IoT Precision Uplift (0.9993)",
+            "severity": "Verified",
+            "summary": (
+                "On 20,000 UNSW TON_IoT flows (15/15 features p < 0.05), engineered flow ratios, "
+                "HistGB/MLP/Voting ensembles, and OOF F0.5 tuning cut FPs to 2/948 benign test flows."
             ),
         },
     ],

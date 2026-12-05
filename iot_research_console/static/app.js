@@ -66,6 +66,10 @@
     state.boot = bootData;
     state.edaData = null;
     state.edaFilters = { device: "All", protocol: "All", activity: "All", flags: "All" };
+    if (!(bootData.results && Array.isArray(bootData.results.temporal) && bootData.results.temporal.length)) {
+      if (state.overviewSplit === "temporal") state.overviewSplit = "stratified";
+      if (state.resultsSplit === "temporal") state.resultsSplit = "stratified";
+    }
     state.lastAblation = null;
     state.ablationHistory = [];
     state.lastPrediction = null;
@@ -165,18 +169,19 @@
   }
 
   function renderSidebarHealth() {
-    const { verification, eda } = state.boot;
+    const { verification, eda, results, findings_limitations } = state.boot;
     const total = Math.max(1, eda.total_rows);
     const flagsOkPct = ((total - eda.anomalies.flags_missing) / total) * 100;
     const lbl0Pct = (eda.label_balance.label0 / total) * 100;
     const passPct = (verification.summary.pass / Math.max(1, verification.summary.total)) * 100;
-    const dupCleanPct = eda.anomalies.duplicates === 0 ? 100 : Math.max(0, 100 - eda.anomalies.duplicates);
+    const uniqueFlows = Math.max(0, total - eda.anomalies.duplicates);
+    const uniquePct = (uniqueFlows / total) * 100;
 
     const bars = [
       { label: "Audit Pass", val: `${verification.summary.pass}/${verification.summary.total}`, pct: passPct, color: "var(--green)" },
-      { label: "Flags Complete", val: `${flagsOkPct.toFixed(1)}%`, pct: flagsOkPct, color: "var(--amber)" },
+      { label: "Flags Complete", val: `${flagsOkPct.toFixed(1)}%`, pct: flagsOkPct, color: flagsOkPct >= 99 ? "var(--green)" : "var(--amber)" },
       { label: "Label 0 Share", val: `${lbl0Pct.toFixed(1)}%`, pct: lbl0Pct, color: "var(--blue)" },
-      { label: "Zero Duplicates", val: `${eda.anomalies.duplicates}`, pct: dupCleanPct, color: "var(--green)" },
+      { label: "Unique Flows", val: `${uniquePct.toFixed(1)}%`, pct: uniquePct, color: uniquePct >= 99 ? "var(--green)" : "var(--blue)" },
     ];
 
     document.getElementById("sidebar-health-bars").innerHTML = bars
@@ -190,6 +195,16 @@
       .join("");
 
     document.getElementById("audit-count-badge").textContent = String(verification.summary.total);
+    const splitBadge = document.getElementById("results-count-badge");
+    if (splitBadge) {
+      const nSplits = ["stratified", "cv5", "temporal"].filter((k) => Array.isArray(results[k]) && results[k].length).length;
+      splitBadge.textContent = String(Math.max(1, nSplits));
+    }
+    const findingsBadge = document.getElementById("findings-count-badge");
+    if (findingsBadge && findings_limitations && Array.isArray(findings_limitations.limitations)) {
+      findingsBadge.textContent = String(findings_limitations.limitations.length);
+    }
+
     const meta = state.boot.dataset_meta;
     const key = meta.dataset_key || "default_kaggle";
     const statusDot = document.querySelector("#env-status-pill .status-dot");
@@ -204,14 +219,14 @@
       badgeEl.textContent = `Custom: ${meta.name}`;
       if (statusDot) statusDot.className = "status-dot dot-warn";
     } else {
-      badgeEl.textContent = "WIP · Labels Unverified";
+      badgeEl.textContent = "Kaggle CSV · Labels Unverified";
       if (statusDot) statusDot.className = "status-dot dot-warn";
     }
     const selEl = document.getElementById("dataset-selector");
     if (selEl && ["default_kaggle", "default_kaggle_precision", "ton_iot", "ton_iot_raw"].includes(key)) {
       selEl.value = key;
     }
-    document.getElementById("reset-csv-btn").hidden = key === "default_kaggle" && !meta.is_custom;
+    document.getElementById("reset-csv-btn").hidden = !meta.is_custom;
   }
 
   function setView(viewName) {
@@ -306,26 +321,36 @@
 
     if (mode === "provenance") {
       const meta = state.boot.dataset_meta;
+      const isTon = String(meta.dataset_key || "").startsWith("ton_iot");
       const splits = meta.split_summary || {};
       const diffHtml = state.boot.provenance_diff
         .map((d) => `<div class="diff-${esc(d.kind)}">${esc(d.text)}</div>`)
         .join("");
-      const scopeDesc = meta.is_custom
-        ? `Custom CSV <code>${esc(meta.name)}</code> loaded. Verify label semantics and capture provenance externally before making security claims.`
-        : `Binary <code>Label</code> (0 / 1) definitions and capture provenance are not documented in <code>${esc(meta.name)}</code>. Do not frame baseline scores as intrusion detection.`;
+      const scopeDesc = isTon
+        ? `Documented UNSW Sydney TON_IoT network testbed telemetry (<code>Label 0 = normal</code>, <code>Label 1 = 9 verified attack categories</code>). Direct IPs and <code>Attack_Type</code> are strictly excluded.`
+        : meta.is_custom
+          ? `Custom CSV <code>${esc(meta.name)}</code> loaded. Verify label semantics and capture provenance externally before making security claims.`
+          : `Binary <code>Label</code> (0 / 1) definitions and capture provenance are not documented in <code>${esc(meta.name)}</code>. Do not frame baseline scores as intrusion detection.`;
       const stratVal = splits.stratified_train
         ? `${splits.stratified_train.toLocaleString()} / ${splits.stratified_test.toLocaleString()}`
         : "80% / 20%";
       const cvVal = splits.cv_fold_test
         ? `5 × ~${splits.cv_fold_test.toLocaleString()} (seed 42)`
         : "5 folds (seed 42)";
-      const tempVal = splits.has_temporal ? splits.temporal_boundary : "N/A (no Timestamp)";
+      const extraRows = [
+        splits.has_temporal
+          ? `<div class="kv-row"><span class="kv-key">Temporal Boundary</span><span class="kv-val">${esc(splits.temporal_boundary)}</span></div>`
+          : "",
+        state.boot.eda.anomalies.payload_gt_pkt > 0 || !isTon
+          ? `<div class="kv-row"><span class="kv-key">Payload &gt; Pkt_Size</span><span class="kv-val">${state.boot.eda.anomalies.payload_gt_pkt.toLocaleString()} rows</span></div>`
+          : "",
+      ].join("");
 
       host.innerHTML = `
         <div class="card">
           <div class="card-head">
             <h3 class="card-title">Provenance &amp; Scope Gate</h3>
-            ${statusPill("WARN")}
+            ${statusPill(isTon ? "PASS" : "WARN")}
           </div>
           <p class="view-sub">${scopeDesc}</p>
           <div class="diff-box">${diffHtml}</div>
@@ -336,8 +361,7 @@
           <div class="kv-list">
             <div class="kv-row"><span class="kv-key">Stratified 80/20</span><span class="kv-val">${esc(stratVal)}</span></div>
             <div class="kv-row"><span class="kv-key">5-Fold CV</span><span class="kv-val">${esc(cvVal)}</span></div>
-            <div class="kv-row"><span class="kv-key">Temporal Boundary</span><span class="kv-val">${esc(tempVal)}</span></div>
-            <div class="kv-row"><span class="kv-key">Payload &gt; Pkt_Size</span><span class="kv-val">${state.boot.eda.anomalies.payload_gt_pkt.toLocaleString()} rows</span></div>
+            ${extraRows}
           </div>
         </div>`;
       document.getElementById("insp-go-audit").addEventListener("click", () => setView("audit"));
@@ -348,7 +372,11 @@
     if (mode === "model" && payload) {
       const { row, cm, split } = payload;
       const sig = classifySignal(row.ROC_AUC);
+      const isTon = String((state.boot.dataset_meta && state.boot.dataset_meta.dataset_key) || "").startsWith("ton_iot");
       const splitLabel = split === "temporal" ? "Chronological 80/20" : split === "cv5" ? "5-Fold CV (Confusion from Stratified 80/20)" : "Stratified 80/20 Holdout";
+      const cmFootnote = isTon
+        ? "Verified UNSW TON_IoT split: Label = 0 (normal) vs Label = 1 (9 documented attack classes); thresholds calibrated inside training folds."
+        : "FP/FN reflect errors against raw encoded <code>Label = 1</code>, not confirmed security events.";
       const cmHtml = cm
         ? `<div class="kv-list">
             <div class="kv-row"><span class="kv-key">True Negative (TN: 0→0)</span><span class="kv-val" style="color:var(--green)">${cm.tn.toLocaleString()}</span></div>
@@ -377,7 +405,7 @@
           <h4 class="card-title mt-md">2×2 Confusion Matrix (n = ${cm ? cm.n_test.toLocaleString() : "..."})</h4>
           ${cm && cm.source ? `<p class="view-sub" style="margin-block-end:0.35rem;">Source: <code>${esc(cm.source)}</code></p>` : ""}
           ${cmHtml}
-          <p class="view-sub">FP/FN reflect errors against raw encoded <code>Label = 1</code>, not confirmed security events.</p>
+          <p class="view-sub">${cmFootnote}</p>
         </div>`;
       return;
     }
@@ -546,8 +574,8 @@
           <div class="contrast-metric" style="color:var(--amber);">${Number(cs.kaggle.precision).toFixed(4)} Precision</div>
           <p class="contrast-sub">${cs.kaggle.rows.toLocaleString()} rows · ${esc(cs.kaggle.sig_features)} · Spearman ρ=${cs.kaggle.spearman_rho} · ROC-AUC ${Number(cs.kaggle.roc_auc).toFixed(4)} (${esc(cs.kaggle.best_model)}). Even with F0.5 tuning &amp; engineered ratios, Precision stays ~0.49.</p>
           <div class="btn-row">
-            <button type="button" class="btn-secondary" data-qswitch="default_kaggle">Load Kaggle Baseline</button>
-            <button type="button" class="btn-secondary" data-qswitch="default_kaggle_precision">Test + Precision Suite</button>
+            <button type="button" class="btn-secondary" data-qswitch="default_kaggle" ${activeKey === "default_kaggle" ? "disabled" : ""}>${activeKey === "default_kaggle" ? "Baseline Active ✓" : "Load Kaggle Baseline"}</button>
+            <button type="button" class="btn-secondary" data-qswitch="default_kaggle_precision" ${activeKey === "default_kaggle_precision" ? "disabled" : ""}>${activeKey === "default_kaggle_precision" ? "Precision Suite Active ✓" : "Test + Precision Suite"}</button>
           </div>
         </article>
         <article class="contrast-card ${activeKey.startsWith("ton_iot") ? "is-active" : ""}">
@@ -558,7 +586,7 @@
           <div class="contrast-metric" style="color:var(--green);">${Number(cs.ton_iot.precision).toFixed(4)} Precision (+${((cs.ton_iot.precision - cs.kaggle.precision) * 100).toFixed(2)} pp)</div>
           <p class="contrast-sub">${cs.ton_iot.rows.toLocaleString()} stratified flows · ${esc(cs.ton_iot.sig_features)} · Spearman ρ=+${cs.ton_iot.spearman_rho} · ROC-AUC ${Number(cs.ton_iot.roc_auc).toFixed(4)} · ${esc(cs.ton_iot.best_model)} cuts FPs to 2/948 benign flows.</p>
           <div class="btn-row">
-            <button type="button" class="btn-primary" data-qswitch="ton_iot">Use UNSW TON_IoT Suite</button>
+            <button type="button" class="btn-primary" data-qswitch="ton_iot" ${activeKey === "ton_iot" ? "disabled" : ""}>${activeKey === "ton_iot" ? "UNSW TON_IoT Active ✓" : "Use UNSW TON_IoT Suite"}</button>
             <button type="button" class="btn-secondary" id="jump-live-infer">Score Held-Out Flows →</button>
           </div>
         </article>
@@ -582,14 +610,14 @@
         <div class="tablist" role="tablist" aria-label="Overview split selector">
           <button type="button" role="tab" aria-selected="${state.overviewSplit === "stratified"}" data-osplit="stratified">Stratified 80/20</button>
           <button type="button" role="tab" aria-selected="${state.overviewSplit === "cv5"}" data-osplit="cv5">5-Fold CV</button>
-          <button type="button" role="tab" aria-selected="${state.overviewSplit === "temporal"}" data-osplit="temporal">Chronological 80/20</button>
+          ${Array.isArray(results.temporal) && results.temporal.length ? `<button type="button" role="tab" aria-selected="${state.overviewSplit === "temporal"}" data-osplit="temporal">Chronological 80/20</button>` : ""}
         </div>
         <input type="search" class="inline-filter" id="overview-filter-input" placeholder="Filter by model name..." value="${esc(state.overviewFilter)}">
       </div>
 
       <div tabindex="0" role="region" aria-labelledby="ov-table-cap" class="table-wrapper">
         <table class="data-table">
-          <caption id="ov-table-cap">Baseline classifier results — click a row to inspect confusion matrix</caption>
+          <caption id="ov-table-cap">Classifier metrics for selected split — click a row to inspect confusion matrix</caption>
           <thead>
             <tr>
               <th scope="col">Classifier</th>
@@ -733,6 +761,8 @@
         ? feature_policy
         : feature_policy.filter((p) => p.role.toUpperCase() === state.policyRoleFilter);
 
+    const retainedCount = feature_policy.filter((p) => p.role === "Retained").length;
+    const excludedCount = feature_policy.filter((p) => p.role === "Excluded").length;
     const activeSplits = [
       {
         name: "80/20 Stratified Holdout",
@@ -744,20 +774,20 @@
         name: "5-Fold Stratified Cross-Validation",
         summary: splits.cv_fold_test ? `5 × ~${splits.cv_fold_test.toLocaleString()} / fold` : "5 folds",
       },
-      {
-        name: "Chronological 80/20 Holdout",
-        summary: splits.has_temporal
-          ? `${splits.temporal_train.toLocaleString()} / ${splits.temporal_test.toLocaleString()} (cut ${splits.temporal_boundary})`
-          : "Unavailable (no Timestamp)",
-      },
     ];
+    if (splits.has_temporal) {
+      activeSplits.push({
+        name: "Chronological 80/20 Holdout",
+        summary: `${splits.temporal_train.toLocaleString()} / ${splits.temporal_test.toLocaleString()} (cut ${splits.temporal_boundary})`,
+      });
+    }
 
     host.innerHTML = `
       <div class="view-header">
         <div>
           <p class="view-kicker">SECTION II · DATASET &amp; METHODOLOGY</p>
           <h1 class="view-title">Leakage-Control Feature Policy &amp; Pipeline</h1>
-          <p class="view-sub">8 retained features · 3 excluded identifier/time columns · 1 binary target · strict in-fold ColumnTransformer.</p>
+          <p class="view-sub">${retainedCount} retained features · ${excludedCount} excluded leakage/identifier columns · 1 binary target · strict in-fold ColumnTransformer.</p>
         </div>
       </div>
 
@@ -803,7 +833,7 @@
 
       <div class="card-grid-2 mt-md">
         <article class="card">
-          <div class="card-head"><h2 class="card-title">Five Baseline Classifiers</h2></div>
+          <div class="card-head"><h2 class="card-title">Evaluated Classifiers (${methodology.models.length} Families)</h2></div>
           <div class="kv-list">
             ${methodology.models
               .map(
@@ -813,7 +843,7 @@
           </div>
         </article>
         <article class="card">
-          <div class="card-head"><h2 class="card-title">Three Evaluation Splits</h2></div>
+          <div class="card-head"><h2 class="card-title">Active Evaluation Splits (${activeSplits.length})</h2></div>
           <div class="kv-list">
             ${activeSplits
               .map(
@@ -861,6 +891,12 @@
   function renderEda(host) {
     const eda = state.edaData || state.boot.eda;
     const opts = eda.filter_options;
+    const edaFields = [
+      { id: "eda-dev", key: "device", label: "Device_Type", values: opts.devices || [] },
+      { id: "eda-proto", key: "protocol", label: "Protocol", values: opts.protocols || [] },
+      { id: "eda-act", key: "activity", label: "Activity", values: opts.activities || [] },
+      { id: "eda-flags", key: "flags", label: "Flags", values: opts.flags || [] },
+    ].filter((f) => f.values.length > 1);
 
     host.innerHTML = `
       <div class="view-header">
@@ -871,26 +907,23 @@
         </div>
       </div>
 
-      <div class="card">
+      ${
+        edaFields.length
+          ? `<div class="card">
         <div class="form-grid">
+          ${edaFields
+            .map(
+              (f) => `
           <div class="field-group">
-            <label for="eda-dev">Device_Type</label>
-            <select id="eda-dev">${opts.devices.map((v) => `<option ${v === state.edaFilters.device ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
-          </div>
-          <div class="field-group">
-            <label for="eda-proto">Protocol</label>
-            <select id="eda-proto">${opts.protocols.map((v) => `<option ${v === state.edaFilters.protocol ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
-          </div>
-          <div class="field-group">
-            <label for="eda-act">Activity</label>
-            <select id="eda-act">${opts.activities.map((v) => `<option ${v === state.edaFilters.activity ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
-          </div>
-          <div class="field-group">
-            <label for="eda-flags">Flags</label>
-            <select id="eda-flags">${opts.flags.map((v) => `<option ${v === state.edaFilters.flags ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
-          </div>
+            <label for="${f.id}">${esc(f.label)}</label>
+            <select id="${f.id}">${f.values.map((v) => `<option ${v === state.edaFilters[f.key] ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
+          </div>`
+            )
+            .join("")}
         </div>
-      </div>
+      </div>`
+          : ""
+      }
 
       <div class="card-grid-2 mt-md">
         <article class="card">
@@ -1012,14 +1045,29 @@
       devHost.innerHTML = `<p class="view-sub">No <code>Device_Type</code> column mapped in current dataset.</p>`;
     }
 
-    document.getElementById("eda-dev").addEventListener("change", (e) => { state.edaFilters.device = e.target.value; refreshEda(); });
-    document.getElementById("eda-proto").addEventListener("change", (e) => { state.edaFilters.protocol = e.target.value; refreshEda(); });
-    document.getElementById("eda-act").addEventListener("change", (e) => { state.edaFilters.activity = e.target.value; refreshEda(); });
-    document.getElementById("eda-flags").addEventListener("change", (e) => { state.edaFilters.flags = e.target.value; refreshEda(); });
+    [
+      { id: "eda-dev", key: "device" },
+      { id: "eda-proto", key: "protocol" },
+      { id: "eda-act", key: "activity" },
+      { id: "eda-flags", key: "flags" },
+    ].forEach(({ id, key }) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener("change", (e) => {
+          state.edaFilters[key] = e.target.value;
+          refreshEda();
+        });
+      }
+    });
   }
 
   function renderResults(host) {
-    const rows = state.boot.results[state.resultsSplit] || [];
+    const results = state.boot.results || {};
+    const hasTemporal = Array.isArray(results.temporal) && results.temporal.length > 0;
+    if (state.resultsSplit === "temporal" && !hasTemporal) {
+      state.resultsSplit = "stratified";
+    }
+    const rows = results[state.resultsSplit] || [];
     const hasStd = state.resultsSplit === "cv5";
     const m = state.resultsMetric;
 
@@ -1036,7 +1084,7 @@
         <div class="tablist" role="tablist" aria-label="Evaluation strategy tabs">
           <button type="button" role="tab" aria-selected="${state.resultsSplit === "stratified"}" data-rsplit="stratified">Held-Out 80/20</button>
           <button type="button" role="tab" aria-selected="${state.resultsSplit === "cv5"}" data-rsplit="cv5">5-Fold Stratified CV</button>
-          <button type="button" role="tab" aria-selected="${state.resultsSplit === "temporal"}" data-rsplit="temporal">Chronological 80/20</button>
+          ${hasTemporal ? `<button type="button" role="tab" aria-selected="${state.resultsSplit === "temporal"}" data-rsplit="temporal">Chronological 80/20</button>` : ""}
         </div>
         <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
           <select class="inline-filter" id="res-metric-select" aria-label="Select chart metric">
@@ -1433,6 +1481,10 @@
 
   function renderAblation(host) {
     const baselineRows = state.boot.results.stratified || [];
+    const meta = state.boot.dataset_meta || {};
+    const splitsMeta = meta.split_summary || {};
+    const hasTemporal = Boolean(splitsMeta.has_temporal);
+    const hasDevice = (meta.device_count || 0) > 0;
     const baseBestAuc = baselineRows.length
       ? Math.max(...baselineRows.map((r) => Number(r.ROC_AUC) || 0))
       : 0.5;
@@ -1483,8 +1535,8 @@
             <select id="ab-split">
               <option value="stratified">Stratified Holdout (80/20)</option>
               <option value="cv5">5-Fold Stratified CV</option>
-              <option value="temporal">Chronological Holdout (80/20)</option>
-              <option value="device_group">Device-Grouped Split (GroupKFold)</option>
+              ${hasTemporal ? '<option value="temporal">Chronological Holdout (80/20)</option>' : '<option value="temporal" disabled>Chronological Holdout (No Timestamp)</option>'}
+              ${hasDevice ? '<option value="device_group">Device-Grouped Split (GroupKFold)</option>' : '<option value="device_group" disabled>Device-Grouped Split (No Device_Type)</option>'}
             </select>
           </div>
           <div class="field-group">
@@ -1785,8 +1837,8 @@
     host.innerHTML = `
       <div class="view-header">
         <div>
-          <p class="view-kicker">SECTION V · PRELIMINARY FINDINGS &amp; LIMITATIONS</p>
-          <h1 class="view-title">Audit Interpretation, Validity Threats &amp; Next Steps</h1>
+          <p class="view-kicker">SECTION V · FINDINGS, LIMITATIONS &amp; TRACKER</p>
+          <h1 class="view-title">Audit Interpretation, Validity Threats &amp; Completed Trackers</h1>
         </div>
       </div>
 
@@ -1834,7 +1886,7 @@
 
       <div class="card-grid-2 mt-md">
         <article class="card">
-          <div class="card-head"><h2 class="card-title">Dataset Transparency Checklist (9 Items)</h2></div>
+          <div class="card-head"><h2 class="card-title">Kaggle CSV Transparency Checklist (9 Items)</h2></div>
           <div class="kv-list">
             ${transparency_checklist
               .map(
@@ -1844,7 +1896,7 @@
           </div>
         </article>
         <article class="card">
-          <div class="card-head"><h2 class="card-title">Proposed Feature-Ablation Plan</h2></div>
+          <div class="card-head"><h2 class="card-title">Ablation &amp; Validation Tracker</h2></div>
           <div class="kv-list">
             ${future_ablation_plan
               .map((step) => `<div class="kv-row"><span class="kv-key">${esc(step)}</span></div>`)
@@ -2148,8 +2200,7 @@
     resetBtn.addEventListener("click", async () => {
       resetBtn.disabled = true;
       try {
-        const res = await fetch("/api/reset-dataset", { method: "POST" });
-        applyDatasetBootstrap(await res.json());
+        await switchDataset("ton_iot");
       } finally {
         resetBtn.disabled = false;
       }
