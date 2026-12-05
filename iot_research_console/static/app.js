@@ -171,7 +171,8 @@
   function renderSidebarHealth() {
     const { verification, eda, results, findings_limitations } = state.boot;
     const total = Math.max(1, eda.total_rows);
-    const flagsOkPct = ((total - eda.anomalies.flags_missing) / total) * 100;
+    const hasFlags = eda.anomalies.flags_present !== false;
+    const flagsOkPct = hasFlags ? ((total - eda.anomalies.flags_missing) / total) * 100 : 100;
     const lbl0Pct = (eda.label_balance.label0 / total) * 100;
     const passPct = (verification.summary.pass / Math.max(1, verification.summary.total)) * 100;
     const uniqueFlows = Math.max(0, total - eda.anomalies.duplicates);
@@ -179,7 +180,7 @@
 
     const bars = [
       { label: "Audit Pass", val: `${verification.summary.pass}/${verification.summary.total}`, pct: passPct, color: "var(--green)" },
-      { label: "Flags Complete", val: `${flagsOkPct.toFixed(1)}%`, pct: flagsOkPct, color: flagsOkPct >= 99 ? "var(--green)" : "var(--amber)" },
+      { label: "Flags Complete", val: hasFlags ? `${flagsOkPct.toFixed(1)}%` : "N/A", pct: hasFlags ? flagsOkPct : 100, color: !hasFlags ? "var(--text-dim)" : flagsOkPct >= 99 ? "var(--green)" : "var(--amber)" },
       { label: "Label 0 Share", val: `${lbl0Pct.toFixed(1)}%`, pct: lbl0Pct, color: "var(--blue)" },
       { label: "Unique Flows", val: `${uniquePct.toFixed(1)}%`, pct: uniquePct, color: uniquePct >= 99 ? "var(--green)" : "var(--blue)" },
     ];
@@ -1415,8 +1416,8 @@
           Tests whether retained predictors carry statistical association with <code>Label</code> (χ² for categoricals, Mann-Whitney U for numerics, plus Mutual Information) and checks physical protocol integrity.
         </p>
         <div class="kv-list">
-          <div class="kv-row"><span class="kv-key">UDP Rows Carrying TCP Flags</span><span class="kv-val">${sigAudit.udp_with_tcp_flags.toLocaleString()} / ${sigAudit.udp_total.toLocaleString()} (${sigAudit.udp_with_tcp_flags_pct.toFixed(2)}%) · Protocol–Flags χ² p = ${sigAudit.protocol_flags_p.toFixed(4)}</span></div>
-          <div class="kv-row"><span class="kv-key">Packet_Size ↔ Payload Correlation</span><span class="kv-val">r = ${sigAudit.packet_payload_corr >= 0 ? "+" : ""}${sigAudit.packet_payload_corr.toFixed(4)}</span></div>
+          <div class="kv-row"><span class="kv-key">UDP Rows Carrying TCP Flags</span><span class="kv-val">${sigAudit.proto_flags_present !== false ? `${sigAudit.udp_with_tcp_flags.toLocaleString()} / ${sigAudit.udp_total.toLocaleString()} (${sigAudit.udp_with_tcp_flags_pct.toFixed(2)}%) · Protocol–Flags χ² p = ${sigAudit.protocol_flags_p.toFixed(4)}` : "N/A (Protocol &amp; Flags not both mapped)"}</span></div>
+          <div class="kv-row"><span class="kv-key">Packet_Size ↔ Payload Correlation</span><span class="kv-val">${sigAudit.pkt_payload_present !== false ? `r = ${sigAudit.packet_payload_corr >= 0 ? "+" : ""}${sigAudit.packet_payload_corr.toFixed(4)}` : "N/A (Packet_Size &amp; Payload not both mapped)"}</span></div>
           <div class="kv-row"><span class="kv-key">Predictors with p &lt; 0.05</span><span class="kv-val">${sigAudit.significant_count} / ${sigAudit.total_tested} · Max Mutual Info = ${sigAudit.max_mutual_info.toFixed(5)} nats</span></div>
         </div>
         <div tabindex="0" role="region" aria-labelledby="sig-cap" class="table-wrapper mt-md">

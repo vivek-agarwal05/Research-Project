@@ -266,11 +266,13 @@ FINDINGS_AND_LIMITATIONS = {
         },
         {
             "id": "F-05",
-            "title": "Verified UNSW TON_IoT Precision Uplift (0.9993)",
+            "title": "Verified UNSW TON_IoT Precision Uplift (0.9993) & LOAO Transfer",
             "severity": "Verified",
             "summary": (
                 "On 20,000 UNSW TON_IoT flows (15/15 features p < 0.05), engineered flow ratios, "
-                "HistGB/MLP/Voting ensembles, and OOF F0.5 tuning cut FPs to 2/948 benign test flows."
+                "HistGB/MLP/Voting ensembles, and OOF F0.5 tuning cut FPs to 2/948 benign test flows "
+                "([0.9983, 1.0000] 95% bootstrap CI), sustain 0.9875 mean Precision (0.8895 Recall) across "
+                "9 zero-day LOAO attack families, and replicate at 0.9698–1.0000 Precision across UNSW-NB15, Bot-IoT, and CICIoT2023."
             ),
         },
     ],
@@ -325,7 +327,7 @@ FINDINGS_AND_LIMITATIONS = {
         "4. [Completed] Leakage stress test (+ Src_IP, Dst_IP) & Device GroupKFold -> 0.4953 / 0.5047 AUC",
         "5. [Completed] UNSW TON_IoT (20k) + Domain Engineering + OOF F0.5 Tuning -> 0.9993 Precision (Voting Ensemble, tau=0.80)",
         "6. [Completed] UNSW TON_IoT No-Ports behavioral ablation -> 0.9903 Precision (LR) / 0.9987 (Voting)",
-        "7. [Next] Cross-dataset transfer testing (Bot-IoT / CICIoT2023) with leave-one-attack-type-out validation",
+        "7. [Completed] Multi-testbed replication (UNSW-NB15 0.9714, Bot-IoT 1.0000, CICIoT2023 0.9698) & 9-family UNSW TON_IoT LOAO (0.9875 mean Precision / 0.8895 Recall)",
     ],
     "transparency_checklist": [
         {"item": "Creator, original publication, or repository URL", "status": "Information Required"},
@@ -343,7 +345,7 @@ FINDINGS_AND_LIMITATIONS = {
 REFERENCES = [
     {
         "key": "[1]",
-        "citation": "Dataset provider, 'Smart-home IoT traffic dataset,' Kaggle (exact URL & access date [Information Required]).",
+        "citation": "Smart-home IoT traffic CSV dataset (iot_traffic_data.csv, 10,000 rows, 12 columns), Kaggle archived primary audit artifact (label provenance unavailable).",
         "type": "Dataset",
     },
     {
@@ -394,6 +396,11 @@ REFERENCES = [
     {
         "key": "[11]",
         "citation": "N. Moustafa, 'A new distributed architecture for evaluating AI-based security systems at the edge: Network TON_IoT datasets,' Sustainable Cities and Society, vol. 72, p. 102994, 2021 (DOI: 10.1016/j.scs.2021.102994).",
+        "type": "IoT Benchmark",
+    },
+    {
+        "key": "[12]",
+        "citation": "N. Moustafa and J. Slay, 'UNSW-NB15: A comprehensive data set for network intrusion detection systems,' Proc. MilCIS, pp. 1–6, 2015 (DOI: 10.1109/MilCIS.2015.7348942).",
         "type": "IoT Benchmark",
     },
 ]

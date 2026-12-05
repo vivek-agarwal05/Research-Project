@@ -267,6 +267,21 @@ class ServerEndpointTests(unittest.TestCase):
         self.assertNotIn("Attack_Type", feats)
         self.assertNotIn("Attack_Type", cats)
 
+    def test_safe_extra_numeric_features_and_id_denylist(self) -> None:
+        df = _make_synthetic_df(n=80)
+        df["id"] = np.arange(len(df))
+        df["pkSeqID"] = np.arange(len(df)) + 100
+        df["Flow_Rate"] = np.linspace(1.5, 99.5, len(df))
+        df["IAT_Mean"] = np.linspace(0.01, 0.99, len(df))
+        mapping = ae.suggest_column_mapping(list(df.columns))
+        mapped = ae.apply_column_mapping(df, mapping)
+        feats, _, nums = ae._active_columns(mapped)
+        self.assertIn("Flow_Rate", nums)
+        self.assertIn("IAT_Mean", nums)
+        self.assertIn("Flow_Rate", feats)
+        self.assertNotIn("id", mapped.columns)
+        self.assertNotIn("pkSeqID", mapped.columns)
+
 
 if __name__ == "__main__":
     unittest.main()

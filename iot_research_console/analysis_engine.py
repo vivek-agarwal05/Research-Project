@@ -66,6 +66,45 @@ EXTENDED_META_COLS = ["Attack_Type"]
 EXCLUDED_COLS = ["Timestamp", "Src_IP", "Dst_IP"]
 TARGET_COL = "Label"
 ALL_CANONICAL_COLS = FEATURES + EXCLUDED_COLS + [TARGET_COL]
+_KNOWN_SCHEMA_COLS = set(CAT_COLS + NUM_COLS + EXTENDED_NUM_COLS + EXTENDED_META_COLS + EXCLUDED_COLS + [TARGET_COL])
+_LEAK_OR_ID_NORMS = {
+    "id",
+    "pkseqid",
+    "seq",
+    "flowid",
+    "rowid",
+    "index",
+    "unnamed0",
+    "stime",
+    "ltime",
+    "timestamp",
+    "ts",
+    "time",
+    "date",
+    "datetime",
+    "srcip",
+    "dstip",
+    "saddr",
+    "daddr",
+    "sourceip",
+    "destip",
+    "label",
+    "attack",
+    "isattack",
+    "attackcat",
+    "attacktype",
+    "category",
+    "subcategory",
+    "target",
+    "class",
+    "type",
+    "malicious",
+    "anomaly",
+    "intrusion",
+    "benign",
+    "y",
+}
+MAX_EXTRA_NUMERIC_COLS = 40
 RANDOM_STATE = 42
 TEST_SIZE = 0.2
 
@@ -101,12 +140,27 @@ def _norm_col(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.strip().lower())
 
 
+def _is_safe_extra_numeric_name(name: str) -> bool:
+    """Reject ID, timestamp, IP, or target/label columns when retaining unmapped numeric features."""
+    norm = _norm_col(name)
+    if not norm or norm in _LEAK_OR_ID_NORMS:
+        return False
+    if norm.startswith("unnamed") or norm.endswith(("id", "timestamp", "label", "attack", "category")):
+        return False
+    return True
+
+
 def _active_columns(df: pd.DataFrame, include_extended: bool = True) -> tuple[list[str], list[str], list[str]]:
     """Return active feature, categorical, and numeric column lists present in df."""
     cats = [c for c in CAT_COLS if c in df.columns]
     nums = [c for c in NUM_COLS if c in df.columns]
     if include_extended:
-        nums.extend(c for c in EXTENDED_NUM_COLS if c in df.columns and c not in nums)
+        for c in EXTENDED_NUM_COLS:
+            if c in df.columns and c not in nums:
+                nums.append(c)
+        for c in df.columns:
+            if c not in _KNOWN_SCHEMA_COLS and c not in nums and pd.api.types.is_numeric_dtype(df[c]):
+                nums.append(c)
     feats = [c for c in FEATURES if c in df.columns] + [c for c in nums if c not in FEATURES]
     return feats, cats, nums
 
@@ -209,6 +263,21 @@ def apply_column_mapping(
                     mapped_df[ext_col] = col_val
                 used_srcs.add(cand)
                 break
+
+    # Retain safe, non-leaking unmapped numeric flow telemetry columns (e.g. CICIoT2023, UNSW-NB15, Bot-IoT)
+    extra_added = 0
+    for col in df.columns:
+        if extra_added >= MAX_EXTRA_NUMERIC_COLS:
+            break
+        if col in used_srcs or col in mapped_df.columns or col in _KNOWN_SCHEMA_COLS:
+            continue
+        if not _is_safe_extra_numeric_name(col):
+            continue
+        col_val = _coerce_numeric_series(df[col])
+        if float(col_val.notna().mean()) >= 0.80 and int(col_val.nunique(dropna=True)) > 1:
+            mapped_df[col] = col_val
+            used_srcs.add(col)
+            extra_added += 1
 
     active_feats, _, _ = _active_columns(mapped_df)
     if len(active_feats) < 2:
@@ -823,12 +892,15 @@ def compute_eda_payload(
     # Numeric stats & histograms
     num_stats = []
     histograms: dict[str, list[dict[str, Any]]] = {}
-    for col in NUM_COLS + EXTENDED_NUM_COLS:
+    _, _, eda_num_cols = _active_columns(work, include_extended=True)
+    for col in eda_num_cols:
         if col not in work.columns or n == 0:
             continue
         s = pd.to_numeric(work[col], errors="coerce").dropna()
         if s.empty:
             continue
+        s_min = float(s.min())
+        s_max = float(s.max())
         num_stats.append(
             {
                 "feature": col,
@@ -836,8 +908,8 @@ def compute_eda_payload(
                 "mean": round(float(s.mean()), 2),
                 "median": round(float(s.median()), 2),
                 "std": round(float(s.std(ddof=1)), 2) if len(s) > 1 else 0.0,
-                "min": int(s.min()),
-                "max": int(s.max()),
+                "min": int(s_min) if s_min.is_integer() else round(s_min, 4),
+                "max": int(s_max) if s_max.is_integer() else round(s_max, 4),
             }
         )
         if col in NUM_COLS:
@@ -877,6 +949,9 @@ def compute_eda_payload(
         "numeric_stats": num_stats,
         "histograms": histograms,
         "anomalies": {
+            "flags_present": "Flags" in work.columns,
+            "proto_flags_present": {"Protocol", "Flags"}.issubset(work.columns),
+            "pkt_payload_present": {"Payload", "Packet_Size"}.issubset(work.columns),
             "flags_missing": int(work["Flags"].isna().sum()) if "Flags" in work.columns else 0,
             "payload_gt_pkt": payload_gt_pkt,
             "udp_with_tcp_flags": udp_with_tcp_flags,
@@ -943,7 +1018,8 @@ def compute_signal_and_protocol_audit(df: pd.DataFrame) -> dict[str, Any]:
                 }
             )
 
-        for col in NUM_COLS + EXTENDED_NUM_COLS:
+        _, _, audit_num_cols = _active_columns(df, include_extended=True)
+        for col in audit_num_cols:
             if col not in df.columns:
                 continue
             s = pd.to_numeric(df[col], errors="coerce")
@@ -960,7 +1036,7 @@ def compute_signal_and_protocol_audit(df: pd.DataFrame) -> dict[str, Any]:
             feature_tests.append(
                 {
                     "feature": col,
-                    "kind": "Extended Numeric" if col in EXTENDED_NUM_COLS else "Numeric",
+                    "kind": "Numeric" if col in NUM_COLS else "Extended Numeric",
                     "test": f"Mann-Whitney U (r={r_val:+.4f})",
                     "statistic": round(float(stat), 1),
                     "p_value": round(float(p_val), 4),
@@ -972,6 +1048,8 @@ def compute_signal_and_protocol_audit(df: pd.DataFrame) -> dict[str, Any]:
     sig_count = sum(1 for ft in feature_tests if ft["p_value"] < 0.05)
     max_mi = max((ft["mutual_info"] for ft in feature_tests), default=0.0)
     return {
+        "proto_flags_present": bool({"Protocol", "Flags"}.issubset(df.columns)),
+        "pkt_payload_present": bool({"Packet_Size", "Payload"}.issubset(df.columns)),
         "udp_total": udp_total,
         "udp_with_tcp_flags": udp_with_tcp_flags,
         "udp_with_tcp_flags_pct": round((udp_with_tcp_flags / max(1, udp_total)) * 100.0, 2) if udp_total else 0.0,
@@ -1005,10 +1083,10 @@ def run_verification_checks(df: pd.DataFrame, signal_audit: dict[str, Any] | Non
             }
         )
 
-    active_feats, _, _ = _active_columns(df)
+    active_feats, _, all_nums = _active_columns(df)
     canonical_present = [c for c in FEATURES if c in df.columns]
     missing_feat = [c for c in FEATURES if c not in df.columns]
-    ext_count = sum(1 for c in EXTENDED_NUM_COLS if c in df.columns)
+    ext_count = sum(1 for c in all_nums if c not in NUM_COLS)
     add(
         "Schema",
         "Retained Predictors Present",
@@ -1077,16 +1155,19 @@ def run_verification_checks(df: pd.DataFrame, signal_audit: dict[str, Any] | Non
         ),
     )
 
-    flags_na = int(df["Flags"].isna().sum()) if "Flags" in df.columns else 0
+    flags_present = "Flags" in df.columns
+    flags_na = int(df["Flags"].isna().sum()) if flags_present else 0
     flags_pct = (flags_na / max(1, n)) * 100.0
     add(
         "Quality",
         "Flags Missingness Audit",
         "WARN" if flags_na > 0 else "PASS",
-        f"{flags_na:,} ({flags_pct:.2f}%)",
+        f"{flags_na:,} ({flags_pct:.2f}%)" if flags_present else "N/A (not mapped)",
         "Documented mechanism",
         (
-            "Mode-imputed inside training folds; indicator ablation available in Ablation Lab."
+            "Flags column not present in mapped schema."
+            if not flags_present
+            else "Mode-imputed inside training folds; indicator ablation available in Ablation Lab."
             if flags_na > 0
             else "No missing Flags entries observed in active dataset."
         ),
