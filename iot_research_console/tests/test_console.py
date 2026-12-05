@@ -254,6 +254,19 @@ class ServerEndpointTests(unittest.TestCase):
         lines = exp.body.decode("utf-8").strip().splitlines()
         self.assertEqual(len(lines), 4001)
 
+    def test_suggest_mapping_excludes_attack_category_leakage(self) -> None:
+        df = _make_synthetic_df(n=80)
+        df = df.rename(columns={"Device_Type": "category", "Label": "attack"})
+        mapping = ae.suggest_column_mapping(list(df.columns))
+        self.assertIsNone(mapping["Device_Type"])
+        self.assertEqual(mapping["Label"], "attack")
+        mapped = ae.apply_column_mapping(df, mapping)
+        self.assertNotIn("Device_Type", mapped.columns)
+        self.assertIn("Attack_Type", mapped.columns)
+        feats, cats, _ = ae._active_columns(mapped)
+        self.assertNotIn("Attack_Type", feats)
+        self.assertNotIn("Attack_Type", cats)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -71,7 +71,7 @@ TEST_SIZE = 0.2
 
 COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "Label": ("label", "attack", "isattack", "attackcat", "attacklabel", "trafficlabel", "target", "class", "malicious", "anomaly", "intrusion", "y"),
-    "Device_Type": ("devicetype", "device", "devicename", "category", "sensor", "iotdevice"),
+    "Device_Type": ("devicetype", "device", "devicename", "sensor", "iotdevice"),
     "Protocol": ("protocol", "proto", "l4proto", "protocoltype"),
     "Flags": ("flags", "tcpflags", "flag", "tcpflag", "connstate"),
     "Activity": ("activity", "state", "action", "flowstate", "trafficstate", "service"),
@@ -190,7 +190,7 @@ def apply_column_mapping(
         "Src_IP_Bytes": ("srcipbytes", "origipbytes"),
         "Dst_Pkts": ("dstpkts", "dpkts", "resppkts"),
         "Dst_IP_Bytes": ("dstipbytes", "respipbytes"),
-        "Attack_Type": ("type", "attacktype", "subcategory"),
+        "Attack_Type": ("type", "attacktype", "attackcat", "category", "subcategory"),
     }
     used_srcs = set(selected_src)
     norm_cols = {_norm_col(c): c for c in df.columns}
