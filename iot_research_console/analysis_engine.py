@@ -177,6 +177,8 @@ def apply_column_mapping(
     for num_col in NUM_COLS:
         if num_col in mapped_df.columns:
             mapped_df[num_col] = _coerce_numeric_series(mapped_df[num_col])
+            if int(mapped_df[num_col].notna().sum()) == 0:
+                mapped_df.drop(columns=[num_col], inplace=True)
 
     # Preserve unmapped numeric flow telemetry columns (e.g. UNSW TON_IoT / Zeek) when present
     extended_aliases = {
@@ -198,11 +200,13 @@ def apply_column_mapping(
         for alias in (_norm_col(ext_col), *aliases):
             cand = norm_cols.get(alias)
             if cand and cand not in used_srcs:
-                mapped_df[ext_col] = (
+                col_val = (
                     df[cand].astype(str)
                     if ext_col == "Attack_Type"
                     else _coerce_numeric_series(df[cand])
                 )
+                if ext_col == "Attack_Type" or int(col_val.notna().sum()) > 0:
+                    mapped_df[ext_col] = col_val
                 used_srcs.add(cand)
                 break
 
@@ -409,7 +413,7 @@ def build_preprocessor(
                 Pipeline(
                     [
                         ("imp", SimpleImputer(strategy="most_frequent", add_indicator=add_flags_indicator)),
-                        ("ohe", OneHotEncoder(handle_unknown="ignore", sparse_output=not dense_output)),
+                        ("ohe", OneHotEncoder(handle_unknown="ignore", max_categories=40, sparse_output=not dense_output)),
                     ]
                 ),
                 active_cat,

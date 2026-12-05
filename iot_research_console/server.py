@@ -44,7 +44,8 @@ from research_content import (
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_EVAL_ROWS = 25000
 
 app = FastAPI(
     title="Smart-Home IoT Traffic Research Console",
@@ -175,11 +176,11 @@ class PredictSampleRequest(BaseModel):
 async def _parse_uploaded_csv(file: UploadFile) -> tuple[pd.DataFrame, str]:
     raw = await file.read()
     if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Uploaded file exceeds 50 MB size limit.")
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds 100 MB size limit.")
     filename = file.filename or "uploaded.csv"
     try:
         compression = "gzip" if filename.endswith(".gz") else None
-        df = pd.read_csv(io.BytesIO(raw), compression=compression)
+        df = pd.read_csv(io.BytesIO(raw), compression=compression, low_memory=False)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {exc}") from exc
     return df, filename
@@ -552,6 +553,30 @@ async def upload_dataset(
         raise HTTPException(status_code=400, detail="Each binary class (0 and 1) must have at least 5 rows for 5-fold CV.")
 
     df[TARGET_COL] = lbl.astype(int)
+    raw_total_rows = len(df)
+    sampled_note = ""
+    if raw_total_rows > MAX_EVAL_ROWS:
+        vc = df[TARGET_COL].value_counts()
+        if int(int(vc.min()) * (MAX_EVAL_ROWS / raw_total_rows)) >= 5:
+            from sklearn.model_selection import train_test_split
+
+            df, _ = train_test_split(
+                df,
+                train_size=MAX_EVAL_ROWS,
+                random_state=42,
+                stratify=df[TARGET_COL],
+            )
+            df = df.reset_index(drop=True)
+            sampled_note = f" (stratified {MAX_EVAL_ROWS:,}-row sample from {raw_total_rows:,} total)"
+        else:
+            minor_lbl = vc.idxmin()
+            df_min = df[df[TARGET_COL] == minor_lbl]
+            df_maj = df[df[TARGET_COL] != minor_lbl]
+            cap_maj = max(len(df_min), MAX_EVAL_ROWS - len(df_min))
+            df_maj = df_maj.sample(n=min(len(df_maj), cap_maj), random_state=42)
+            df = pd.concat([df_min, df_maj], ignore_index=True).sample(frac=1.0, random_state=42).reset_index(drop=True)
+            sampled_note = f" ({len(df):,}-row balanced sample from {raw_total_rows:,} total)"
+
     try:
         new_results = compute_all_split_results(
             df,
@@ -573,13 +598,13 @@ async def upload_dataset(
 
     _ACTIVE_STATE["df"] = df
     _ACTIVE_STATE["dataset_key"] = "custom"
-    _ACTIVE_STATE["dataset_name"] = filename
+    _ACTIVE_STATE["dataset_name"] = f"{filename}{sampled_note}"
     _ACTIVE_STATE["is_custom"] = True
     _ACTIVE_STATE["eval_config"] = {"engineer_features": True, "precision_mode": "f05_precision"}
     _ACTIVE_STATE["results"] = new_results
     _ACTIVE_STATE["last_predictions_df"] = None
     _ACTIVE_STATE["audit_log"] = [
-        {"ts": "UPLOAD", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded custom dataset {filename} ({len(df):,} × {df.shape[1]}, {len(active_feats)} active features)"},
+        {"ts": "UPLOAD", "level": "INFO", "source": "dataset_loader", "msg": f"Loaded custom dataset {filename}{sampled_note} ({len(df):,} × {df.shape[1]}, {len(active_feats)} active features)"},
         {"ts": "EVAL", "level": "INFO", "source": "model_runner", "msg": f"Trained Precision Suite (Engineered + F0.5 threshold): Top Precision {top_strat['Precision']:.4f} / AUC {top_strat['ROC_AUC']:.4f} ({top_strat['Model']})"},
         {"ts": "SIGNAL", "level": "INFO" if sig_audit["significant_count"] > 0 else "WARN", "source": "signal_audit", "msg": f"{sig_audit['significant_count']}/{sig_audit['total_tested']} features p < 0.05 (max MI {sig_audit['max_mutual_info']:.4f})"},
         {"ts": "AUDIT", "level": "WARN" if (flags_na or pay_gt or sig_audit["udp_with_tcp_flags"]) else "INFO", "source": "physical_audit", "msg": f"Payload > Pkt_Size: {pay_gt:,} | UDP w/ TCP Flags: {sig_audit['udp_with_tcp_flags']:,} | Missing Flags: {flags_na:,}"},
